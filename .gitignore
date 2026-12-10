@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.DS_Store
+models/*.task
+assets/emoji_cache/*
+!assets/emoji_cache/.gitkeep
+assets/sounds/*.wav

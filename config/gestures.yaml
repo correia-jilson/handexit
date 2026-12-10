@@ -1,0 +1,63 @@
+# Gesture → effect/action bindings.
+#
+# Per binding:
+#   gesture      required. Built-in: fist, open_palm, point_up, thumb_down, thumb_up,
+#                victory, love_you. Custom: call_me, heart_hands.
+#   hold_ms      how long the gesture must be held before it triggers.
+#   cooldown_ms  minimum time before the same binding can trigger again.
+#   confirm_ms   optional 3-2-1 countdown after the hold (required for destructive actions).
+#   effect       optional: emoji_burst | particles | glitch
+#   action       optional: fake_bad_connection | emergency_exit | play_sound | toggle_pause
+#   duration_ms  optional: how long a timed effect (glitch) lasts.
+#   params       optional: extra settings for the effect/action.
+
+bindings:
+  - gesture: victory          # ✌️
+    hold_ms: 1500
+    cooldown_ms: 10000
+    effect: glitch            # freeze + pixelate + jitter + "Your connection is unstable" banner
+    action: fake_bad_connection   # also mutes mic in the target app
+    duration_ms: 8000
+
+  - gesture: open_palm        # 🖐
+    hold_ms: 2000
+    confirm_ms: 3000
+    cooldown_ms: 30000
+    action: emergency_exit    # send chat message → wait 3s → leave meeting
+    params:
+      message: "So sorry — something urgent came up, I have to jump! 🙏"
+
+  - gesture: point_up         # ☝️
+    hold_ms: 1000
+    cooldown_ms: 8000
+    action: play_sound
+    params: { sound: doorbell }
+
+  - gesture: thumb_up         # 👍
+    hold_ms: 400
+    cooldown_ms: 2000
+    effect: emoji_burst
+    params: { emoji: "👍", count: 12 }
+
+  - gesture: heart_hands      # ❤️ (two hands)
+    hold_ms: 500
+    cooldown_ms: 3000
+    effect: particles
+    params: { kind: hearts }
+
+  - gesture: fist             # ✊ (when not cancelling a countdown)
+    hold_ms: 800
+    cooldown_ms: 4000
+    effect: particles
+    params: { kind: confetti }
+
+  - gesture: love_you         # 🤟
+    hold_ms: 600
+    cooldown_ms: 4000
+    effect: particles
+    params: { kind: fireworks }
+
+  - gesture: call_me          # 🤙
+    hold_ms: 1000
+    cooldown_ms: 1500
+    action: toggle_pause

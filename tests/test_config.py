@@ -1,0 +1,226 @@
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+
+import pytest
+import yaml
+
+from handexit.config import (
+    DEFAULT_CONFIG_DIR,
+    ConfigError,
+    load_config,
+    parse_bindings,
+    parse_settings,
+)
+from handexit.main import apply_overrides, build_parser
+
+
+@pytest.fixture
+def settings_data() -> dict:
+    return yaml.safe_load((DEFAULT_CONFIG_DIR / "settings.yaml").read_text())
+
+
+@pytest.fixture
+def gestures_data() -> dict:
+    return yaml.safe_load((DEFAULT_CONFIG_DIR / "gestures.yaml").read_text())
+
+
+# ----------------------------------------------------------------- shipped config
+
+
+def test_shipped_config_loads() -> None:
+    cfg = load_config()
+    assert cfg.settings.dry_run is True, "must ship with dry-run on"
+    assert cfg.settings.output.hud_in_vcam is False
+    assert cfg.settings.camera.width == 1280 and cfg.settings.camera.fps == 30
+    assert {b.gesture for b in cfg.bindings} == {
+        "victory", "open_palm", "point_up", "thumb_up", "heart_hands", "fist", "love_you", "call_me",
+    }
+    assert set(cfg.settings.app_profiles) == {"zoom", "meet", "teams"}
+
+
+def test_shipped_bindings_values() -> None:
+    cfg = load_config()
+    exit_b = cfg.binding_for("open_palm")
+    assert exit_b is not None and exit_b.destructive
+    assert exit_b.hold_ms == 2000 and exit_b.confirm_ms == 3000
+    assert "urgent" in exit_b.params["message"]
+    glitch = cfg.binding_for("victory")
+    assert glitch is not None and glitch.effect == "glitch" and glitch.duration_ms == 8000
+    assert cfg.binding_for("thumb_down") is None
+
+
+def test_zoom_profile_shortcuts() -> None:
+    zoom = load_config().settings.app_profiles["zoom"]
+    assert zoom.process_name == "zoom.us"
+    assert zoom.toggle_mic == "cmd+shift+a"
+    assert zoom.leave_confirm == "return"
+
+
+def test_model_path_resolves_relative_to_project() -> None:
+    p = load_config().settings.recognition.resolved_model_path()
+    assert p.is_absolute() and p.name == "gesture_recognizer.task"
+
+
+# ----------------------------------------------------------------- settings errors
+
+
+def test_empty_settings_use_defaults() -> None:
+    s = parse_settings({})
+    assert s.dry_run is True and s.camera.fps == 30 and s.app_profiles == {}
+
+
+@pytest.mark.parametrize(
+    ("mutate", "key"),
+    [
+        (lambda d: d["camera"].update(fps="fast"), "camera.fps"),
+        (lambda d: d["camera"].update(fps=0), "camera.fps"),
+        (lambda d: d["camera"].update(width=-1), "camera.width"),
+        (lambda d: d.update(dry_run="yes please"), "dry_run"),
+        (lambda d: d.update(target_app="skype"), "target_app"),
+        (lambda d: d["recognition"].update(min_gesture_score=1.5), "recognition.min_gesture_score"),
+        (lambda d: d["engine"].update(smoothing_ratio=0), "engine.smoothing_ratio"),
+        (lambda d: d["camera"].update(fsp=30), "camera.fsp"),
+        (lambda d: d.update(colour="red"), "colour"),
+        (lambda d: d["app_profiles"]["zoom"].update(toggle_mic="command shift A"), "app_profiles.zoom.toggle_mic"),
+        (lambda d: d["app_profiles"].update(skype={"leave": "cmd+w"}), "app_profiles.skype"),
+        (lambda d: d.update(camera=[1, 2]), "camera"),
+    ],
+)
+def test_bad_settings_name_the_key(settings_data: dict, mutate, key: str) -> None:
+    data = copy.deepcopy(settings_data)
+    mutate(data)
+    with pytest.raises(ConfigError, match=r"settings\.yaml: .*" + key.replace(".", r"\.")):
+        parse_settings(data)
+
+
+def test_int_accepted_for_float(settings_data: dict) -> None:
+    settings_data["engine"]["smoothing_ratio"] = 1
+    assert parse_settings(settings_data).engine.smoothing_ratio == 1.0
+
+
+def test_shortcuts_are_normalized(settings_data: dict) -> None:
+    settings_data["app_profiles"]["zoom"]["toggle_mic"] = "Cmd+Shift+A"
+    assert parse_settings(settings_data).app_profiles["zoom"].toggle_mic == "cmd+shift+a"
+
+
+# ----------------------------------------------------------------- binding errors
+
+
+def _bad_binding(gestures_data: dict, index: int, **changes) -> dict:
+    data = copy.deepcopy(gestures_data)
+    data["bindings"][index].update(changes)
+    return data
+
+
+@pytest.mark.parametrize(
+    ("index", "changes", "key"),
+    [
+        (0, {"gesture": "wave"}, r"bindings\[0\]\.gesture"),
+        (0, {"hold_ms": "long"}, r"bindings\[0\]\.hold_ms"),
+        (0, {"hold_ms": -5}, r"bindings\[0\]\.hold_ms"),
+        (0, {"effect": "sparkles"}, r"bindings\[0\]\.effect"),
+        (0, {"action": "explode"}, r"bindings\[0\]\.action"),
+        (0, {"holdms": 100}, r"bindings\[0\]\.holdms"),
+        (0, {"duration_ms": 0}, r"bindings\[0\]\.duration_ms"),
+        (1, {"confirm_ms": 0}, r"bindings\[1\]\.confirm_ms"),    # destructive without countdown
+        (1, {"hold_ms": 0}, r"bindings\[1\]\.hold_ms"),          # destructive without hold
+        (3, {"params": {"count": 12}}, r"bindings\[3\]\.params\.emoji"),
+        (3, {"params": {"emoji": "x", "count": 500}}, r"bindings\[3\]\.params\.count"),
+        (4, {"params": {"kind": "snow"}}, r"bindings\[4\]\.params\.kind"),
+        (2, {"params": {}}, r"bindings\[2\]\.params\.sound"),
+    ],
+)
+def test_bad_bindings_name_the_key(gestures_data: dict, index: int, changes: dict, key: str) -> None:
+    with pytest.raises(ConfigError, match=r"gestures\.yaml: .*" + key):
+        parse_bindings(_bad_binding(gestures_data, index, **changes))
+
+
+def test_binding_needs_effect_or_action(gestures_data: dict) -> None:
+    data = copy.deepcopy(gestures_data)
+    del data["bindings"][7]["action"]
+    with pytest.raises(ConfigError, match=r"bindings\[7\]: needs an 'effect' and/or an 'action'"):
+        parse_bindings(data)
+
+
+def test_missing_required_binding_key(gestures_data: dict) -> None:
+    data = copy.deepcopy(gestures_data)
+    del data["bindings"][0]["cooldown_ms"]
+    with pytest.raises(ConfigError, match=r"bindings\[0\]\.cooldown_ms: required key is missing"):
+        parse_bindings(data)
+
+
+def test_duplicate_gesture_rejected(gestures_data: dict) -> None:
+    data = copy.deepcopy(gestures_data)
+    data["bindings"].append(copy.deepcopy(data["bindings"][3]))
+    with pytest.raises(ConfigError, match=r"bound more than once"):
+        parse_bindings(data)
+
+
+def test_fist_cannot_trigger_destructive_action(gestures_data: dict) -> None:
+    data = copy.deepcopy(gestures_data)
+    data["bindings"] = [b for b in data["bindings"] if b["gesture"] != "fist"]
+    data["bindings"][1]["gesture"] = "fist"
+    with pytest.raises(ConfigError, match=r"'fist' cancels countdowns"):
+        parse_bindings(data)
+
+
+@pytest.mark.parametrize("data", [None, {}, {"bindings": "nope"}, {"bindings": [], "extra": 1}])
+def test_bad_gestures_top_level(data) -> None:
+    with pytest.raises(ConfigError, match=r"gestures\.yaml"):
+        parse_bindings(data)
+
+
+# ----------------------------------------------------------------- files
+
+
+def test_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="file not found"):
+        load_config(tmp_path)
+
+
+def test_invalid_yaml(tmp_path: Path) -> None:
+    (tmp_path / "settings.yaml").write_text("camera: [unclosed\n")
+    (tmp_path / "gestures.yaml").write_text("bindings: []\n")
+    with pytest.raises(ConfigError, match=r"settings\.yaml: invalid YAML"):
+        load_config(tmp_path)
+
+
+def test_load_from_custom_dir(tmp_path: Path) -> None:
+    (tmp_path / "settings.yaml").write_text("dry_run: false\ntarget_app: meet\n")
+    (tmp_path / "gestures.yaml").write_text(
+        "bindings:\n  - {gesture: thumb_up, hold_ms: 100, cooldown_ms: 100, effect: emoji_burst,"
+        " params: {emoji: '👍'}}\n"
+    )
+    cfg = load_config(tmp_path)
+    assert cfg.settings.dry_run is False and cfg.settings.target_app == "meet"
+    assert len(cfg.bindings) == 1
+
+
+# ----------------------------------------------------------------- CLI overrides
+
+
+def test_cli_overrides() -> None:
+    args = build_parser().parse_args(
+        ["--app", "teams", "--camera", "1", "--live", "--no-vcam", "--width", "640", "--fps", "15"]
+    )
+    s = apply_overrides(load_config(), args).settings
+    assert s.target_app == "teams" and s.camera.index == 1 and s.dry_run is False
+    assert s.output.vcam is False and s.output.preview is True
+    assert s.camera.width == 640 and s.camera.height == 720 and s.camera.fps == 15
+
+
+def test_cli_defaults_keep_settings() -> None:
+    s = apply_overrides(load_config(), build_parser().parse_args([])).settings
+    assert s.dry_run is True and s.target_app == "zoom" and s.output.vcam is True
+
+
+def test_cli_dry_run_and_live_are_exclusive() -> None:
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["--dry-run", "--live"])
+
+
+def test_cli_rejects_bad_numbers() -> None:
+    with pytest.raises(ConfigError, match="--fps"):
+        apply_overrides(load_config(), build_parser().parse_args(["--fps", "0"]))
