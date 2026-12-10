@@ -19,7 +19,7 @@ bindings:
     action: fake_bad_connection   # also mutes mic in the target app
     duration_ms: 8000
 
-  - gesture: open_palm        # 🖐
+  - gesture: call_me          # 🤙
     hold_ms: 2000
     confirm_ms: 3000
     cooldown_ms: 30000
@@ -57,7 +57,7 @@ bindings:
     effect: particles
     params: { kind: fireworks }
 
-  - gesture: call_me          # 🤙
+  - gesture: open_palm        # 🖐
     hold_ms: 1000
     cooldown_ms: 1500
     action: toggle_pause
