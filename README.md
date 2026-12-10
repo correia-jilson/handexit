@@ -6,8 +6,8 @@ sounds) and **fun effects** (emoji bursts, confetti, hearts). It sends the proce
 out through the OBS virtual camera, so people on Zoom, Google Meet or Microsoft Teams see
 the effects too.
 
-> **Status:** Phase 1 of 6 (scaffold, config and environment check). The live video
-> pipeline arrives in Phase 2.
+> **Status:** Phase 2 of 6. The live preview tracks your hands and labels gestures.
+> Gesture triggers, effects, the virtual camera and meeting actions arrive in Phases 3–5.
 
 ## Requirements
 
@@ -60,7 +60,36 @@ handexit --no-vcam --dry-run --debug     # first run: preview only
 handexit --app zoom --dry-run            # with virtual camera
 ```
 
-In your meeting app, choose **"OBS Virtual Camera"** as the camera.
+In your meeting app, choose **"OBS Virtual Camera"** as the camera. (Virtual camera
+output arrives in Phase 4. Until then, use `--no-vcam`.)
+
+### What you'll see (Phase 2)
+
+`handexit --no-vcam` opens a preview window with:
+
+- a skeleton over each detected hand (orange for your right hand, blue for your left),
+- a label by the wrist, for example `R: victory 0.93`. Green means a built-in gesture,
+  pink means a custom one (`call_me` 🤙, `heart_hands` ❤️) and white means `none`,
+- a status pill in the top-right corner (`* LIVE` or `|| PAUSED`, `DRY RUN` and the fps).
+
+With `--debug`, the terminal logs every gesture change, plus the fps and per-stage timing
+every 5 seconds.
+
+| Key (in the preview window) | Does |
+|---|---|
+| `q` or `Esc` | Quit (closing the window works too) |
+| `p` | Pause or resume gestures |
+| `d` | Turn dry-run on or off |
+| `h` | Show or hide the HUD (skeleton, labels, status) |
+
+`--video clip.mp4` plays a file instead of the webcam. It loops, and it's mirrored just
+like the camera, so you can test without a webcam.
+
+The view is mirrored like a selfie camera (`camera.mirror: true`), so "Right" always means
+*your* right hand. Custom gestures are rules on the hand landmarks, so they work at any
+distance and tilt. If `heart_hands` is hard to trigger, raise
+`engine.heart_hands_threshold` in `settings.yaml` (it's the fingertip gap allowed, as a
+fraction of hand size).
 
 ## Default gestures
 
@@ -126,7 +155,7 @@ pytest -q
 Build progress (see `CLAUDE.md`):
 
 - [x] Phase 1: scaffold, config and environment check
-- [ ] Phase 2: tracking (camera, MediaPipe, custom gestures, preview)
+- [x] Phase 2: tracking (camera, MediaPipe, custom gestures, preview)
 - [ ] Phase 3: gesture engine and HUD
 - [ ] Phase 4: effects and virtual camera
 - [ ] Phase 5: actions

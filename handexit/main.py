@@ -1,7 +1,8 @@
 """HandExit command-line entry point.
 
-Phase 1: parses the CLI, loads and validates the config, and applies CLI overrides.
-The frame loop (camera → recognizer → engine → effects → output) is added in Phase 2+.
+Pipeline (main thread): camera → mirror → downscale → MediaPipe → custom gestures
+→ HUD → preview. The gesture engine, effects, virtual camera and actions plug in
+during Phases 3–5.
 """
 
 from __future__ import annotations
@@ -9,10 +10,22 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
+import cv2
+import numpy as np
+
 from handexit import __version__
+from handexit.camera import Camera, CameraError, downscale
 from handexit.config import Config, ConfigError, load_config
+from handexit.effects import hud
+from handexit.output.preview import Preview
+from handexit.timing import FpsMeter, StageTimer
+from handexit.tracking.custom_gestures import CustomGestures
+from handexit.tracking.recognizer import Recognizer, RecognizerError
+from handexit.tracking.types import HandFrame
 
 log = logging.getLogger("handexit")
 
@@ -93,9 +106,157 @@ def cli(argv: list[str] | None = None) -> int:
         s.camera.width, s.camera.height, s.camera.fps,
         s.output.vcam, s.output.preview, len(cfg.bindings),
     )
-    log.warning("The frame loop isn't built yet (Phase 2). Run `python scripts/check_env.py` "
-                "to verify your setup.")
-    return 0
+    try:
+        return App(cfg, video=args.video, debug=args.debug).run()
+    except (CameraError, RecognizerError) as exc:
+        log.error("%s", exc)
+        return 1
+
+
+# --------------------------------------------------------------------------- frame loop
+
+CAMERA_TIMEOUT_S = 3.0
+
+
+@dataclass
+class UiState:
+    """Toggles driven by preview keys."""
+
+    paused: bool = False
+    show_hud: bool = True
+    quit: bool = False
+    last_labels: dict[str, str] = field(default_factory=dict)
+
+
+class App:
+    def __init__(
+        self, cfg: Config, video: Path | None = None, debug: bool = False,
+        max_frames: int | None = None,
+    ) -> None:
+        self.cfg = cfg
+        self.video = video
+        self.debug = debug
+        self.max_frames = max_frames  # stop after this many frames (tests, benchmarks)
+        self.frames = 0
+        self.ui = UiState()
+
+    # -- keys ------------------------------------------------------------------------
+    def handle_key(self, key: str | None) -> None:
+        s = self.cfg.settings
+        if key in ("q", "close"):
+            self.ui.quit = True
+        elif key == "p":
+            self.ui.paused = not self.ui.paused
+            log.info("Gestures %s", "PAUSED" if self.ui.paused else "resumed")
+        elif key == "d":
+            s.dry_run = not s.dry_run
+            log.info("Dry-run %s", "ON" if s.dry_run else "OFF (LIVE)")
+        elif key == "h":
+            self.ui.show_hud = not self.ui.show_hud
+            log.info("HUD %s", "shown" if self.ui.show_hud else "hidden")
+
+    def _log_label_changes(self, hands: list[HandFrame]) -> None:
+        labels = {h.handedness: h.gesture for h in hands}
+        if labels != self.ui.last_labels:
+            if labels:
+                log.debug("Gestures: %s", ", ".join(f"{k}={v}" for k, v in sorted(labels.items())))
+            else:
+                log.debug("Gestures: no hands")
+            self.ui.last_labels = labels
+
+    # -- main loop -------------------------------------------------------------------
+    def run(self) -> int:
+        s = self.cfg.settings
+        c = s.camera
+        r = s.recognition
+
+        if s.output.vcam:
+            log.warning("Virtual camera output arrives in Phase 4; running preview-only for now "
+                        "(pass --no-vcam to silence this).")
+        if not s.output.preview:
+            log.info("Running headless (--no-preview). Press Ctrl+C to stop.")
+
+        camera = Camera(c.index, c.width, c.height, c.fps, video=self.video)
+        recognizer = Recognizer(
+            r.resolved_model_path(),
+            num_hands=r.num_hands,
+            min_detection_confidence=r.min_detection_confidence,
+            min_tracking_confidence=r.min_tracking_confidence,
+            min_gesture_score=r.min_gesture_score,
+            # On mirrored frames MediaPipe's Left/Right comes out swapped (verified on a
+            # Mac webcam), so flip it back to name the user's real hand.
+            flip_handedness=c.mirror,
+            quiet_native_logs=not self.debug,
+        )
+        custom = CustomGestures(s.engine.heart_hands_threshold)
+        preview = Preview() if s.output.preview else None
+        timer = StageTimer(5.0)
+        fps_meter = FpsMeter()
+        aspect = c.width / c.height
+        # Pace video files to their native rate (via waitKey, never time.sleep).
+        frame_period_ms = 0.0
+        t0 = time.monotonic()
+        last_good = t0
+
+        try:
+            camera.open()
+            if self.video:
+                frame_period_ms = 1000.0 / camera.source_fps
+            while not self.ui.quit:
+                loop_start = time.monotonic()
+
+                with timer.stage("capture"):
+                    frame = camera.read()
+                if frame is None:
+                    if loop_start - last_good > CAMERA_TIMEOUT_S:
+                        log.error("No frames from the camera for %.0fs. %s", CAMERA_TIMEOUT_S,
+                                  "Is another app using it?" if not self.video else "")
+                        return 1
+                    if preview is not None:
+                        self.handle_key(preview.show(np.zeros((c.height, c.width, 3), np.uint8)))
+                    continue
+                last_good = loop_start
+
+                if c.mirror:
+                    frame = cv2.flip(frame, 1)
+
+                with timer.stage("recognize"):
+                    small = downscale(frame, r.input_width)
+                    ts_ms = int((loop_start - t0) * 1000)
+                    hands = recognizer.process(small, ts_ms)
+                with timer.stage("classify"):
+                    hands = custom.classify(hands, aspect)
+                if self.debug:
+                    self._log_label_changes(hands)
+
+                fps = fps_meter.tick()
+                if preview is not None:
+                    with timer.stage("draw"):
+                        if self.ui.show_hud:
+                            hud.draw_hands(frame, hands)
+                            hud.draw_status(frame, dry_run=s.dry_run, paused=self.ui.paused, fps=fps)
+                    with timer.stage("preview"):
+                        wait_ms = 1
+                        if frame_period_ms:
+                            spent = (time.monotonic() - loop_start) * 1000
+                            wait_ms = max(1, int(frame_period_ms - spent))
+                        self.handle_key(preview.show(frame, wait_ms))
+
+                report = timer.frame_done()
+                if report and self.debug:
+                    log.debug("%s", report)
+                self.frames += 1
+                if self.max_frames is not None and self.frames >= self.max_frames:
+                    break
+        except KeyboardInterrupt:
+            log.info("Interrupted")
+        finally:
+            camera.release()
+            recognizer.close()
+            if preview is not None:
+                preview.close()
+            log.info("Bye 👋")
+        return 0
 
 
 if __name__ == "__main__":

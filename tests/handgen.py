@@ -1,0 +1,132 @@
+"""Synthetic MediaPipe-style hand landmarks for tests.
+
+Hands are built in "hand units" (wrist at the origin, wrist → middle MCP = 1, fingers
+pointing up = −y), then rotated, scaled, placed and converted to normalized frame
+coordinates (x divided by the aspect ratio, as MediaPipe's x is normalized by width).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+from handexit.tracking.types import HandFrame
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+# MCP positions in hand units (right hand, palm facing camera, mirrored view).
+_MCP = {"index": (-0.25, -0.95), "middle": (0.0, -1.0), "ring": (0.22, -0.93), "pinky": (0.42, -0.85)}
+_BASE = {"index": 5, "middle": 9, "ring": 13, "pinky": 17}
+_LEN = {"index": 1.0, "middle": 1.08, "ring": 1.0, "pinky": 0.78}  # segment length scale
+_FAN = {"index": -0.12, "middle": 0.0, "ring": 0.1, "pinky": 0.22}  # splay (x per unit up)
+
+ALL_FINGERS = ("thumb", "index", "middle", "ring", "pinky")
+
+
+def _finger(name: str, extended: bool) -> list[tuple[float, float, float]]:
+    mx, my = _MCP[name]
+    k = _LEN[name]
+    if extended:
+        d = np.array([_FAN[name], -1.0])
+        d /= np.linalg.norm(d)
+        pip = np.array([mx, my]) + d * 0.45 * k
+        dip = pip + d * 0.28 * k
+        tip = dip + d * 0.25 * k
+        zs = (0.0, 0.0, 0.0)
+    else:
+        # Proximal phalanx goes up a bit, then the finger folds back toward the palm.
+        pip = np.array([mx, my - 0.35 * k])
+        dip = np.array([mx, my - 0.15 * k])
+        tip = np.array([mx, my + 0.05 * k])
+        zs = (-0.05, -0.1, -0.08)
+    return [(pip[0], pip[1], zs[0]), (dip[0], dip[1], zs[1]), (tip[0], tip[1], zs[2])]
+
+
+def _thumb(extended: bool) -> list[tuple[float, float, float]]:
+    cmc = (-0.35, -0.25, 0.0)
+    if extended:
+        return [cmc, (-0.6, -0.42, 0.0), (-0.85, -0.58, 0.0), (-1.1, -0.7, 0.0)]
+    return [cmc, (-0.45, -0.45, -0.03), (-0.35, -0.65, -0.06), (-0.15, -0.75, -0.08)]
+
+
+def hand_units(extended: set[str] | frozenset[str]) -> np.ndarray:
+    """(21, 3) landmarks in hand units for a right hand with the given fingers extended."""
+    pts = np.zeros((21, 3))
+    pts[1:5] = _thumb("thumb" in extended)
+    for name, base in _BASE.items():
+        pts[base] = (*_MCP[name], 0.0)
+        pts[base + 1: base + 4] = _finger(name, name in extended)
+    return pts
+
+
+def place(
+    units: np.ndarray,
+    *,
+    center: tuple[float, float] = (0.5, 0.6),
+    size: float = 0.18,
+    angle_deg: float = 0.0,
+    mirror_x: bool = False,
+    aspect: float = 16 / 9,
+) -> np.ndarray:
+    """Hand units → normalized landmarks. ``center`` is the wrist position (normalized),
+    ``size`` the hand size in normalized-height units, ``angle_deg`` a clockwise roll."""
+    pts = units.copy()
+    if mirror_x:
+        pts[:, 0] *= -1
+    a = np.deg2rad(angle_deg)
+    rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    xy = pts[:, :2] @ rot.T * size
+    out = np.zeros((21, 3), dtype=np.float32)
+    out[:, 0] = center[0] + xy[:, 0] / aspect
+    out[:, 1] = center[1] + xy[:, 1]
+    out[:, 2] = pts[:, 2] * size
+    return out
+
+
+def make_hand(
+    extended: set[str] | frozenset[str] | tuple[str, ...] = (),
+    *,
+    handedness: str = "Right",
+    gesture: str = "none",
+    score: float = 0.0,
+    **place_kw: object,
+) -> HandFrame:
+    units = hand_units(frozenset(extended))
+    place_kw.setdefault("mirror_x", handedness == "Left")
+    lms = place(units, **place_kw)  # type: ignore[arg-type]
+    return HandFrame(handedness=handedness, landmarks=lms, gesture=gesture, score=score)  # type: ignore[arg-type]
+
+
+def make_heart(
+    *, center: tuple[float, float] = (0.5, 0.5), size: float = 0.18, touch_gap: float = 0.0,
+    aspect: float = 16 / 9,
+) -> tuple[HandFrame, HandFrame]:
+    """Two hands forming a heart around ``center``: index tips meet at the top, thumb tips
+    at the bottom. ``touch_gap`` (hand units) pulls each pair of tips apart."""
+    hands = []
+    for side, sign in (("Right", 1.0), ("Left", -1.0)):
+        world = hand_units(frozenset({"thumb", "index"}))
+        world[:, 0] *= -sign            # fingers lean toward the midline
+        world[:, 0] += sign * 0.9       # wrist off to one side of the heart
+        world[:, 1] += 0.6              # wrist below the heart's centre
+        world[8, :2] = (sign * touch_gap / 2, -0.6)   # index tip: top of the heart
+        world[4, :2] = (sign * touch_gap / 2, 0.4)    # thumb tip: bottom point
+        lms = place(world, center=center, size=size, aspect=aspect)
+        hands.append(HandFrame(handedness=side, landmarks=lms, gesture="none", score=0.0))  # type: ignore[arg-type]
+    return hands[0], hands[1]
+
+
+def load_fixture(name: str) -> list[HandFrame]:
+    """Load hands from ``tests/fixtures/<name>.json`` (list of {handedness, gesture, score, landmarks})."""
+    data = json.loads((FIXTURES / f"{name}.json").read_text())
+    return [
+        HandFrame(
+            handedness=h["handedness"],
+            landmarks=np.asarray(h["landmarks"], dtype=np.float32),
+            gesture=h.get("gesture", "none"),
+            score=float(h.get("score", 0.0)),
+        )
+        for h in data["hands"]
+    ]
