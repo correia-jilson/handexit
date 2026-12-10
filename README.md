@@ -6,9 +6,9 @@ sounds) and **fun effects** (emoji bursts, confetti, hearts). It sends the proce
 out through the OBS virtual camera, so people on Zoom, Google Meet or Microsoft Teams see
 the effects too.
 
-> **Status:** Phase 3 of 6. Gestures are tracked, held and triggered, with
-> countdowns and pause. For now, a trigger shows a toast in the preview. Effects and
-> the virtual camera arrive in Phase 4, and meeting actions in Phase 5.
+> **Status:** Phase 4 of 6. Gestures trigger video effects, which go out through the
+> OBS virtual camera. Meeting actions (mute, chat message, leave, sounds) arrive in
+> Phase 5. Until then, an action trigger only shows a toast in the preview.
 
 ## Requirements
 
@@ -61,8 +61,25 @@ handexit --no-vcam --dry-run --debug     # first run: preview only
 handexit --app zoom --dry-run            # with virtual camera
 ```
 
-In your meeting app, choose **"OBS Virtual Camera"** as the camera. (Virtual camera
-output arrives in Phase 4. Until then, use `--no-vcam`.)
+In your meeting app, choose **"OBS Virtual Camera"** as the camera. You don't need to
+keep OBS open: HandExit feeds the virtual camera directly. If the virtual camera isn't
+available, HandExit prints one message explaining how to fix it and carries on with the
+preview only.
+
+**Check that the virtual camera works:** run `handexit --app zoom --dry-run`, open
+**Photo Booth** or **FaceTime**, and pick **OBS Virtual Camera** from the Camera menu
+(Photo Booth) or the Video menu (FaceTime). Then hold 👍. The burst should show up
+there too.
+
+**Mirroring:** the preview window is mirrored like a selfie view. The virtual camera
+sends the true image, like a real webcam. Meeting apps (FaceTime, Zoom, Meet, Teams)
+mirror your self-view on your screen only, while everyone else sees you the right way
+round, with readable text and the glitch banner in the top-left corner. If your app
+shows you flipped, set `output.vcam_mirror: true`.
+
+The virtual camera shows your video plus the effects, and **never the HUD** (skeleton,
+rings, countdown, status, toasts). The HUD appears only in the preview window. To send
+the HUD too, for example for a demo, set `output.hud_in_vcam: true`.
 
 ### What you'll see
 
@@ -95,6 +112,20 @@ The view is mirrored like a selfie camera (`camera.mirror: true`), so "Right" al
 distance and tilt. If `heart_hands` is hard to trigger, raise
 `engine.heart_hands_threshold` in `settings.yaml` (it's the fingertip gap allowed, as a
 fraction of hand size).
+
+### Effects
+
+| Effect | Looks like |
+|---|---|
+| `emoji_burst` | 8–15 emoji fly up from your hand, spin, shrink and fade out (~1.5 s). Set the emoji and count with `params: { emoji: "👍", count: 12 }` |
+| `particles` / `confetti` | Coloured paper bursts up from your hand, tumbles and falls |
+| `particles` / `hearts` | ❤️ sprites float up from your hands, swaying |
+| `particles` / `fireworks` | 2–3 glowing bursts with trails across the top of the frame |
+| `glitch` | Your video freezes, then pixelates, tears, splits colours and drops to black now and then, under a "⚠️ Your internet connection is unstable" banner. Lasts `duration_ms` (default 8 s), then fades back to live |
+
+HandExit draws emoji with Apple's emoji font and caches them in `assets/emoji_cache/`.
+If the font is missing, it uses plain coloured circles instead. At most
+`output.max_particles` (default 400) particles are on screen at once; the oldest go first.
 
 ### How triggering works
 
@@ -180,6 +211,6 @@ Build progress (see `CLAUDE.md`):
 - [x] Phase 1: scaffold, config and environment check
 - [x] Phase 2: tracking (camera, MediaPipe, custom gestures, preview)
 - [x] Phase 3: gesture engine and HUD
-- [ ] Phase 4: effects and virtual camera
+- [x] Phase 4: effects and virtual camera
 - [ ] Phase 5: actions
 - [ ] Phase 6: polish (menu bar, hotkey)

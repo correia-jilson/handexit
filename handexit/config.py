@@ -83,6 +83,7 @@ class OutputSettings:
     vcam: bool = True
     preview: bool = True
     hud_in_vcam: bool = False
+    vcam_mirror: bool = False
     max_particles: int = 400
 
 

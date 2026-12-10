@@ -36,6 +36,11 @@ output:
   vcam: true
   preview: true
   hud_in_vcam: false          # keep the HUD out of what other people see
+  # Send the virtual camera un-mirrored, like a real webcam (meeting apps mirror your
+  # self-view themselves, and other people see you the right way round). Set true only
+  # if your meeting app shows you flipped. Note: with hud_in_vcam and an un-mirrored
+  # vcam, HUD text reads backwards in the vcam.
+  vcam_mirror: false
   max_particles: 400
 
 # --- Actions ------------------------------------------------------------------

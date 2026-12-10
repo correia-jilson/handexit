@@ -1,8 +1,12 @@
 """HandExit command-line entry point.
 
 Pipeline (main thread): camera → mirror → downscale → MediaPipe → custom gestures
-→ gesture engine → dispatch events → HUD → preview. Effects, the virtual camera and
-actions plug into the dispatcher during Phases 4–5.
+→ gesture engine → dispatch events → effects → virtual camera → HUD → preview.
+Recognition, effects and the preview work on the mirrored (selfie) view. The frame
+sent to the virtual camera is flipped back to the true orientation, like a real webcam
+(unless ``output.vcam_mirror``); text overlays such as the glitch banner are drawn after
+that flip so they read correctly. The HUD is drawn after the frame goes to the virtual
+camera (unless ``output.hud_in_vcam``), so meeting participants never see it. Actions arrive in Phase 5.
 """
 
 from __future__ import annotations
@@ -21,7 +25,10 @@ from handexit import __version__
 from handexit.camera import Camera, CameraError, downscale
 from handexit.config import Config, ConfigError, load_config
 from handexit.effects import hud
+from handexit.effects.glitch import Glitch
+from handexit.effects.manager import EffectManager
 from handexit.output.preview import Preview
+from handexit.output.vcam import VirtualCam
 from handexit.timing import FpsMeter, StageTimer
 from handexit.tracking.custom_gestures import CustomGestures
 from handexit.tracking.engine import (
@@ -133,6 +140,7 @@ class UiState:
 
     show_hud: bool = True
     quit: bool = False
+    glitching: bool = False
     last_labels: dict[str, str] = field(default_factory=dict)
 
 
@@ -150,8 +158,11 @@ class App:
         e = cfg.settings.engine
         self.engine = GestureEngine(cfg.bindings, e.smoothing_window, e.smoothing_ratio)
         self.toasts = hud.Toasts()
+        c = cfg.settings.camera
+        self.effects = EffectManager((c.width, c.height), cfg.settings.output.max_particles)
         self.now_ms = 0
         self.triggered: list[Triggered] = []  # history, for tests and debugging
+        self.vcam_active = False
 
     # -- keys ------------------------------------------------------------------------
     def handle_key(self, key: str | None) -> None:
@@ -171,7 +182,7 @@ class App:
 
     # -- events ----------------------------------------------------------------------
     def dispatch(self, events: list[Event]) -> None:
-        """React to engine events. Effects (Phase 4) and actions (Phase 5) hook in here."""
+        """React to engine events: spawn effects (actions hook in during Phase 5)."""
         now = self.now_ms
         for ev in events:
             if isinstance(ev, GestureStarted):
@@ -202,8 +213,23 @@ class App:
         parts = [p for p in (b.effect, b.action) if p]
         log.info("Triggered %s → %s%s", b.gesture, " + ".join(parts),
                  " (dry run)" if self.cfg.settings.dry_run else "")
-        # Phase 3 stand-in: effects arrive in Phase 4 and actions in Phase 5.
-        self.toasts.add(f"{name}: {' + '.join(parts)}", self.now_ms, color=hud.GREEN)
+        if b.effect is not None:
+            self.effects.spawn(b.effect, b.params, ev.position, b.duration_ms)
+        if b.action is not None:
+            # Phase 5 stand-in: actions aren't wired up yet.
+            self.toasts.add(f"{name}: {b.action}", self.now_ms, color=hud.GREEN)
+
+    def draw_hud(self, frame: np.ndarray, hands: list[HandFrame], fps: float) -> None:
+        state = self.engine.state()
+        if self.ui.show_hud:
+            hud.draw_hands(frame, hands)
+            hud.draw_engine(frame, state)
+            hud.draw_status(frame, dry_run=self.cfg.settings.dry_run, paused=state.paused, fps=fps,
+                            vcam=self.vcam_active)
+            self.toasts.draw(frame, self.now_ms)
+        elif state.countdown is not None:
+            # Safety: the countdown is always shown, even with the HUD hidden.
+            hud.draw_countdown(frame, state.countdown)
 
     def _log_label_changes(self, hands: list[HandFrame]) -> None:
         labels = {h.handedness: h.gesture for h in hands}
@@ -220,9 +246,6 @@ class App:
         c = s.camera
         r = s.recognition
 
-        if s.output.vcam:
-            log.warning("Virtual camera output arrives in Phase 4; running preview-only for now "
-                        "(pass --no-vcam to silence this).")
         if not s.output.preview:
             log.info("Running headless (--no-preview). Press Ctrl+C to stop.")
 
@@ -240,6 +263,7 @@ class App:
         )
         custom = CustomGestures(s.engine.heart_hands_threshold)
         preview = Preview() if s.output.preview else None
+        vcam = VirtualCam(c.width, c.height, c.fps) if s.output.vcam else None
         timer = StageTimer(5.0)
         fps_meter = FpsMeter()
         aspect = c.width / c.height
@@ -250,6 +274,12 @@ class App:
 
         try:
             camera.open()
+            if vcam is not None and not vcam.open():
+                vcam = None
+            self.vcam_active = vcam is not None
+            if vcam is None and preview is None:
+                log.warning("No virtual camera and no preview: effects won't be visible anywhere.")
+            last_frame_t = time.monotonic()
             if self.video:
                 frame_period_ms = 1000.0 / camera.source_fps
             while not self.ui.quit:
@@ -282,17 +312,39 @@ class App:
                     self.dispatch(self.engine.update(hands, self.now_ms))
 
                 fps = fps_meter.tick()
+                with timer.stage("effects"):
+                    self.effects.update(loop_start - last_frame_t)
+                    self.effects.draw(frame)
+                last_frame_t = loop_start
+                glitching = self.effects.has(Glitch)
+                if glitching != self.ui.glitching:
+                    self.ui.glitching = glitching
+                    if not glitching:
+                        log.info("Fake bad connection ended")
+
+                overlays_on_frame = False
+                if vcam is not None:
+                    with timer.stage("vcam"):
+                        if s.output.hud_in_vcam:
+                            self.draw_hud(frame, hands, fps)
+                        # Real webcams send the true image; meeting apps mirror the self-view.
+                        unmirror = c.mirror and not s.output.vcam_mirror
+                        out = cv2.flip(frame, 1) if unmirror else frame
+                        self.effects.draw_overlays(out)
+                        overlays_on_frame = out is frame
+                        vcam.send(out)  # converts to RGB into a new buffer
+                        if not vcam.active:
+                            vcam = None
+                            self.vcam_active = False
+                        elif self.video and preview is None:
+                            vcam.sleep_until_next_frame()  # pace video files when headless
+
                 if preview is not None:
                     with timer.stage("draw"):
-                        state = self.engine.state()
-                        if self.ui.show_hud:
-                            hud.draw_hands(frame, hands)
-                            hud.draw_engine(frame, state)
-                            hud.draw_status(frame, dry_run=s.dry_run, paused=state.paused, fps=fps)
-                            self.toasts.draw(frame, self.now_ms)
-                        elif state.countdown is not None:
-                            # Safety: the countdown is always shown, even with the HUD hidden.
-                            hud.draw_countdown(frame, state.countdown)
+                        if not overlays_on_frame:
+                            self.effects.draw_overlays(frame)
+                        if not (vcam is not None and s.output.hud_in_vcam):
+                            self.draw_hud(frame, hands, fps)
                     with timer.stage("preview"):
                         wait_ms = 1
                         if frame_period_ms:
@@ -311,6 +363,8 @@ class App:
         finally:
             camera.release()
             recognizer.close()
+            if vcam is not None:
+                vcam.close()
             if preview is not None:
                 preview.close()
             log.info("Bye 👋")

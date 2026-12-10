@@ -1,5 +1,4 @@
-"""Rendering tests: shape/dtype preserved, no errors at frame edges. (HUD for now; the
-effects themselves arrive in Phase 4.)"""
+"""Rendering tests: shape/dtype preserved, no errors at frame edges, particle cap."""
 
 from __future__ import annotations
 
@@ -8,6 +7,7 @@ import pytest
 
 from handexit.config import load_config
 from handexit.effects import hud
+from handexit.effects.emoji_burst import EmojiBurst
 from handexit.main import App
 from handexit.tracking.engine import (
     CancelReason,
@@ -103,8 +103,9 @@ def test_app_dispatch_toasts_and_history() -> None:
         Cancelled("fist", CancelReason.RELEASED),
     ])
     texts = [x.text for x in app.toasts.active(0)]
-    assert texts == ["THUMB UP: emoji_burst", "Gestures paused", "Cancelled (fist)"]
+    assert texts == ["Gestures paused", "Cancelled (fist)"]
     assert [e.binding.gesture for e in app.triggered] == ["thumb_up", "call_me"]
+    assert app.effects.has(EmojiBurst)
 
 
 def test_app_p_key_pauses_engine() -> None:
@@ -114,3 +115,514 @@ def test_app_p_key_pauses_engine() -> None:
     assert "Gestures paused" in [x.text for x in app.toasts.active(0)]
     app.handle_key("p")
     assert not app.engine.paused
+
+
+# ================================================================== Phase 4 effects
+
+from pathlib import Path  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from handexit.effects.base import Effect, blit_rgba, rotate_sprite, to_pixels  # noqa: E402
+from handexit.effects.emoji_burst import FloatingSprites  # noqa: E402
+from handexit.effects.glitch import Glitch, pixelate, render_banner, rgb_split, slice_jitter  # noqa: E402
+from handexit.effects.manager import EffectManager  # noqa: E402
+from handexit.effects.particles import Confetti, Fireworks  # noqa: E402
+from handexit.emoji import EmojiRenderer, codepoints, resize_sprite, trim_alpha  # noqa: E402
+from handexit.output.vcam import VirtualCam  # noqa: E402
+
+FONT = Path("/System/Library/Fonts/Apple Color Emoji.ttc")
+needs_font = pytest.mark.skipif(not FONT.is_file(), reason="Apple Color Emoji not available")
+DT = 1 / 30
+
+
+@pytest.fixture
+def emoji(tmp_path: Path) -> EmojiRenderer:
+    return EmojiRenderer(cache_dir=tmp_path / "cache")
+
+
+@pytest.fixture
+def sprite() -> np.ndarray:
+    s = np.zeros((40, 40, 4), np.uint8)
+    cv2_circle = __import__("cv2").circle
+    cv2_circle(s, (20, 20), 18, (0, 0, 255, 255), -1)
+    return s
+
+
+def run_effect(effect: Effect, frame: np.ndarray, max_frames: int = 1000) -> int:
+    """Update+draw until done; check shape/dtype every frame; return frames run."""
+    shape = frame.shape
+    for i in range(max_frames):
+        effect.update(DT)
+        effect.draw(frame)
+        assert frame.shape == shape and frame.dtype == np.uint8
+        if effect.done:
+            return i + 1
+    raise AssertionError("effect never finished")
+
+
+# ------------------------------------------------------------------ emoji
+
+
+def test_codepoints() -> None:
+    assert codepoints("👍") == "1f44d"
+    assert codepoints("❤️") == "2764-fe0f"
+
+
+@needs_font
+def test_emoji_renders_trims_and_caches(emoji: EmojiRenderer, tmp_path: Path) -> None:
+    img = emoji.get("👍")
+    assert img.dtype == np.uint8 and img.ndim == 3 and img.shape[2] == 4
+    assert 100 < max(img.shape[:2]) <= 200
+    # Trimmed: every border row/column has some opaque pixel.
+    a = img[:, :, 3]
+    assert a[0].any() and a[-1].any() and a[:, 0].any() and a[:, -1].any()
+    assert (tmp_path / "cache" / "1f44d.png").is_file()
+    assert emoji.get("👍") is img  # memory cache
+    fresh = EmojiRenderer(cache_dir=tmp_path / "cache", font_path=tmp_path / "nofont.ttc")
+    assert np.array_equal(fresh.get("👍"), img)  # disk cache, font never needed
+
+
+def test_emoji_fallback_without_font(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    r = EmojiRenderer(font_path=tmp_path / "missing.ttc", cache_dir=None)
+    img = r.get("👍")
+    assert img.shape == (160, 160, 4) and img[80, 80, 3] == 255
+    assert "Couldn't load emoji font" in caplog.text
+    r.get("❤️")
+    assert caplog.text.count("Couldn't load emoji font") == 1  # warn once
+
+
+def test_emoji_bad_cache_file_is_ignored(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "1f44d.png").write_bytes(b"junk")
+    r = EmojiRenderer(font_path=tmp_path / "missing.ttc", cache_dir=cache)
+    assert r.get("👍").shape[2] == 4
+
+
+def test_trim_and_resize() -> None:
+    img = np.zeros((50, 80, 4), np.uint8)
+    img[10:20, 30:60, 3] = 255
+    assert trim_alpha(img).shape == (10, 30, 4)
+    assert trim_alpha(np.zeros((5, 5, 4), np.uint8)).shape == (5, 5, 4)
+    assert resize_sprite(img, 40).shape == (25, 40, 4)
+    assert resize_sprite(img, 0).shape[1] == 1
+
+
+# ------------------------------------------------------------------ helpers
+
+
+@pytest.mark.parametrize("cx,cy", [(0, 0), (-19, -19), (-100, 50), (159, 89), (200, 200), (80, 45)])
+def test_blit_clips_at_edges(sprite: np.ndarray, cx: float, cy: float) -> None:
+    f = np.zeros((90, 160, 3), np.uint8)
+    blit_rgba(f, sprite, cx, cy)
+    assert f.shape == (90, 160, 3)
+
+
+def test_blit_blends() -> None:
+    f = np.full((10, 10, 3), 100, np.uint8)
+    s = np.zeros((4, 4, 4), np.uint8)
+    s[..., 2] = 255
+    s[..., 3] = 255
+    blit_rgba(f, s, 5, 5, opacity=0.5)
+    assert tuple(f[5, 5]) == (50, 50, 177)
+    g = f.copy()
+    blit_rgba(f, s, 5, 5, opacity=0)
+    assert np.array_equal(f, g)
+
+
+def test_rotate_sprite_grows_canvas(sprite: np.ndarray) -> None:
+    assert rotate_sprite(sprite, 0.1) is sprite
+    r = rotate_sprite(sprite, 45)
+    assert r.shape[0] > 40 and r.shape[2] == 4
+
+
+def test_to_pixels() -> None:
+    assert to_pixels((0.5, 0.5), (1280, 720)) == (640, 360)
+    assert to_pixels((-1, 2), (100, 100)) == (0, 100)
+    assert to_pixels(None, (100, 100)) == (50, 60)
+
+
+# ------------------------------------------------------------------ effects
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("center", [(0.5, 0.5), (0.0, 0.0), (1.0, 1.0)])
+def test_emoji_burst(sprite: np.ndarray, size: tuple[int, int], center) -> None:
+    h, w = size
+    e = EmojiBurst(sprite, (center[0] * w, center[1] * h), (w, h), count=12,
+                   rng=np.random.default_rng(1))
+    assert e.particle_count == 12 and isinstance(e, Effect)
+    frames = run_effect(e, _frame(size))
+    assert frames <= int(1.6 / DT) + 2  # ~1.5 s
+
+
+def test_emoji_burst_count_clamped(sprite: np.ndarray) -> None:
+    assert EmojiBurst(sprite, (10, 10), (160, 90), count=999).particle_count == 50
+    assert EmojiBurst(sprite, (10, 10), (160, 90), count=0).particle_count == 1
+
+
+def test_emoji_burst_moves_up_first(sprite: np.ndarray) -> None:
+    e = EmojiBurst(sprite, (640, 600), (1280, 720), rng=np.random.default_rng(2))
+    for _ in range(10):
+        e.update(DT)
+    assert np.mean([p.y for p in e.particles]) < 600
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_hearts(sprite: np.ndarray, size: tuple[int, int]) -> None:
+    h, w = size
+    e = FloatingSprites(sprite, (w / 2, h * 0.7), (w, h), rng=np.random.default_rng(3))
+    run_effect(e, _frame(size))
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("center", [(0.5, 0.5), (0.0, 0.0), (1.0, 1.0)])
+def test_confetti(size: tuple[int, int], center) -> None:
+    h, w = size
+    e = Confetti((center[0] * w, center[1] * h), (w, h), rng=np.random.default_rng(4))
+    f = _frame(size)
+    frames = run_effect(e, f)
+    assert frames <= int(3.1 / DT) + 2
+
+
+def test_confetti_draws_colour() -> None:
+    f = _frame((720, 1280))
+    e = Confetti((640, 500), (1280, 720), rng=np.random.default_rng(5))
+    for _ in range(8):
+        e.update(DT)
+    e.draw(f)
+    assert (f != 120).any()
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("bursts", [None, 1, 3])
+def test_fireworks(size: tuple[int, int], bursts) -> None:
+    h, w = size
+    e = Fireworks((w, h), bursts=bursts, rng=np.random.default_rng(6))
+    run_effect(e, np.zeros((*size, 3), np.uint8))
+
+
+def test_fireworks_zero_bursts() -> None:
+    assert Fireworks((160, 90), bursts=0).done
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_glitch_runs_for_duration_and_fades(size: tuple[int, int], emoji: EmojiRenderer) -> None:
+    h, w = size
+    g = Glitch((w, h), duration_ms=2000, emoji=emoji, rng=np.random.default_rng(7))
+    live = np.random.default_rng(8).integers(0, 255, (*size, 3), dtype=np.uint8)
+    frames = 0
+    modes = set()
+    while not g.done:
+        f = live.copy()
+        g.update(DT)
+        g.draw(f)
+        modes.add(g.mode)
+        assert f.shape == (*size, 3) and f.dtype == np.uint8
+        frames += 1
+    assert abs(frames * DT - 2.0) < 0.1
+    assert len(modes) >= 3
+    f = live.copy()
+    g.draw(f)  # done: draws nothing
+    assert np.array_equal(f, live)
+
+
+def test_glitch_freezes_frame(emoji: EmojiRenderer) -> None:
+    g = Glitch((160, 90), duration_ms=5000, emoji=emoji, rng=np.random.default_rng(9))
+    g._mode, g._mode_left = "frozen", 10.0
+    first = np.full((90, 160, 3), 50, np.uint8)
+    g.update(DT)
+    g.draw(first)
+    later = np.full((90, 160, 3), 200, np.uint8)
+    g.update(DT)
+    g.draw(later)
+    # Bottom-right corner (away from the banner) still shows the frozen frame.
+    assert (later[-5:, -5:] == 50).all()
+
+
+def test_glitch_banner(emoji: EmojiRenderer) -> None:
+    b = render_banner(1280, emoji)
+    assert b.ndim == 3 and b.shape[2] == 4 and b.shape[1] > b.shape[0] * 5
+    assert render_banner(160, None).shape[2] == 4
+
+
+def test_glitch_primitives() -> None:
+    rng = np.random.default_rng(10)
+    img = rng.integers(0, 255, (72, 128, 3), dtype=np.uint8)
+    p = pixelate(img, 16)
+    assert p.shape == img.shape and len(np.unique(p.reshape(-1, 3), axis=0)) <= 8 * 4 * 2
+    assert slice_jitter(img, rng).shape == img.shape
+    r = rgb_split(img, 3)
+    assert np.array_equal(r[:, :, 1], img[:, :, 1]) and not np.array_equal(r, img)
+    assert np.array_equal(rgb_split(img, 0), img)
+    tiny = np.zeros((4, 4, 3), np.uint8)
+    assert pixelate(tiny, 16).shape == tiny.shape
+
+
+# ------------------------------------------------------------------ manager
+
+
+@pytest.fixture
+def manager(emoji: EmojiRenderer) -> EffectManager:
+    return EffectManager((640, 360), max_particles=400, emoji=emoji, rng=np.random.default_rng(11))
+
+
+@pytest.mark.parametrize("name,params", [
+    ("emoji_burst", {"emoji": "👍", "count": 12}),
+    ("particles", {"kind": "confetti"}),
+    ("particles", {"kind": "hearts"}),
+    ("particles", {"kind": "fireworks"}),
+    ("glitch", {}),
+])
+def test_manager_spawns_and_finishes(manager: EffectManager, name: str, params: dict) -> None:
+    assert manager.spawn(name, params, (0.5, 0.5), duration_ms=1000) is not None
+    f = _frame((360, 640))
+    for _ in range(200):
+        manager.update(DT)
+        manager.draw(f)
+    assert manager.effects == [] and f.dtype == np.uint8
+
+
+def test_manager_unknown(manager: EffectManager) -> None:
+    assert manager.spawn("lasers") is None
+    assert manager.spawn("particles", {"kind": "bubbles"}) is None
+    assert manager.effects == []
+
+
+def test_manager_caps_particles_dropping_oldest(emoji: EmojiRenderer) -> None:
+    m = EffectManager((640, 360), max_particles=400, emoji=emoji, rng=np.random.default_rng(12))
+    first = m.spawn("particles", {"kind": "confetti"})
+    for _ in range(5):
+        m.update(DT)
+    for _ in range(4):
+        m.spawn("particles", {"kind": "confetti"})  # 5 × 140 = 700 requested
+    assert m.particle_count <= 400
+    assert first not in m.effects  # the oldest burst went first
+    assert m.effects[-1].particle_count == 140  # the newest is intact
+
+
+def test_manager_zero_cap(emoji: EmojiRenderer) -> None:
+    m = EffectManager((160, 90), max_particles=0, emoji=emoji)
+    m.spawn("emoji_burst", {"emoji": "👍"})
+    assert m.particle_count == 0
+
+
+def test_manager_single_glitch_and_z_order(manager: EffectManager) -> None:
+    manager.spawn("particles", {"kind": "confetti"}, (0.5, 0.5))
+    manager.spawn("glitch", {}, duration_ms=3000)
+    manager.spawn("glitch", {}, duration_ms=3000)
+    assert sum(isinstance(e, Glitch) for e in manager.effects) == 1
+    order = []
+    for e in manager.effects:
+        e.draw = (lambda name: (lambda frame: order.append(name)))(type(e).__name__)  # type: ignore[method-assign]
+    manager.draw(_frame((360, 640)))
+    assert order == ["Glitch", "Confetti"]  # glitch underneath particles
+
+
+def test_manager_dt_clamped(manager: EffectManager) -> None:
+    g = manager.spawn("glitch", {}, duration_ms=1000)
+    manager.update(5.0)  # a stalled frame
+    assert g in manager.effects and g.age == pytest.approx(0.1)  # type: ignore[union-attr]
+    manager.clear()
+    assert manager.effects == []
+
+
+# ------------------------------------------------------------------ virtual camera
+
+
+class FakeCam:
+    def __init__(self, **kw: object) -> None:
+        self.kw = kw
+        self.device = "OBS Virtual Camera"
+        self.frames: list[np.ndarray] = []
+        self.closed = False
+        self.slept = 0
+
+    def send(self, frame: np.ndarray) -> None:
+        self.frames.append(frame)
+
+    def sleep_until_next_frame(self) -> None:
+        self.slept += 1
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _fake_pyvirtualcam(monkeypatch: pytest.MonkeyPatch, factory) -> None:
+    import sys
+
+    mod = SimpleNamespace(Camera=factory, PixelFormat=SimpleNamespace(RGB="RGB"))
+    monkeypatch.setitem(sys.modules, "pyvirtualcam", mod)
+
+
+def test_vcam_sends_rgb_at_fixed_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    cams: list[FakeCam] = []
+    _fake_pyvirtualcam(monkeypatch, lambda **kw: cams.append(FakeCam(**kw)) or cams[-1])
+    with VirtualCam(320, 180, 30) as v:
+        assert v.active and v.device == "OBS Virtual Camera"
+        bgr = np.zeros((90, 160, 3), np.uint8)
+        bgr[..., 0] = 255  # blue
+        v.send(bgr)
+        v.sleep_until_next_frame()
+    (cam,) = cams
+    assert cam.kw["backend"] == "obs" and cam.kw["fmt"] == "RGB"
+    out = cam.frames[0]
+    assert out.shape == (180, 320, 3) and tuple(out[0, 0]) == (0, 0, 255)  # RGB order
+    assert cam.slept == 1 and cam.closed and not v.active
+
+
+def test_vcam_missing_obs_is_graceful(monkeypatch: pytest.MonkeyPatch,
+                                      caplog: pytest.LogCaptureFixture) -> None:
+    def boom(**kw: object) -> None:
+        raise RuntimeError("no OBS virtual camera found")
+
+    _fake_pyvirtualcam(monkeypatch, boom)
+    v = VirtualCam(320, 180, 30)
+    assert v.open() is False and not v.active
+    assert "brew install --cask obs" in caplog.text
+    v.send(np.zeros((180, 320, 3), np.uint8))  # no-op, no error
+    v.sleep_until_next_frame()
+    v.close()
+
+
+def test_vcam_send_failure_disables(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Broken(FakeCam):
+        def send(self, frame: np.ndarray) -> None:
+            raise RuntimeError("pipe closed")
+
+        def close(self) -> None:
+            raise RuntimeError("already closed")
+
+    _fake_pyvirtualcam(monkeypatch, lambda **kw: Broken(**kw))
+    v = VirtualCam(160, 90, 30)
+    assert v.open()
+    v.send(np.zeros((90, 160, 3), np.uint8))
+    assert not v.active
+
+
+# ------------------------------------------------------------------ app pipeline
+
+
+def test_app_keeps_hud_out_of_vcam(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """With hud_in_vcam false, the vcam frame has effects but no HUD (and vice versa)."""
+    import cv2
+
+    from handexit import main as main_mod
+
+    video = tmp_path / "clip.avi"
+    w = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"MJPG"), 10, (320, 180))
+    for _ in range(4):
+        w.write(np.full((180, 320, 3), 90, np.uint8))
+    w.release()
+
+    class FakeRecognizer:
+        def __init__(self, *a: object, **k: object) -> None: ...
+        def process(self, frame: np.ndarray, ts: int) -> list: return []
+        def close(self) -> None: ...
+
+    class FakePreview:
+        shown: list[np.ndarray] = []
+        def show(self, frame: np.ndarray, wait_ms: int = 1) -> None:
+            FakePreview.shown.append(frame.copy())
+        def close(self) -> None: ...
+
+    cams: list[FakeCam] = []
+    _fake_pyvirtualcam(monkeypatch, lambda **kw: cams.append(FakeCam(**kw)) or cams[-1])
+    monkeypatch.setattr(main_mod, "Recognizer", FakeRecognizer)
+    monkeypatch.setattr(main_mod, "Preview", FakePreview)
+
+    for hud_in_vcam in (False, True):
+        FakePreview.shown.clear()
+        cams.clear()
+        cfg = load_config()
+        cfg.settings.camera.width, cfg.settings.camera.height = 320, 180
+        cfg.settings.output.hud_in_vcam = hud_in_vcam
+        app = App(cfg, video=video, max_frames=3)
+        assert app.run() == 0
+        sent = cams[0].frames[-1]
+        plain = bool((np.abs(sent.astype(int) - 90) <= 2).all())
+        assert plain is (not hud_in_vcam)  # status pill only reaches the vcam when asked
+        assert not (np.abs(FakePreview.shown[-1].astype(int) - 90) <= 2).all()
+
+
+# ------------------------------------------------------------------ orientation
+
+
+def test_glitch_banner_only_in_overlay(emoji: EmojiRenderer) -> None:
+    g = Glitch((320, 180), duration_ms=3000, emoji=emoji, rng=np.random.default_rng(13))
+    g._mode, g._mode_left = "frozen", 10.0
+    f = np.full((180, 320, 3), 200, np.uint8)
+    g.update(DT)
+    g.draw(f)
+    assert (f == 200).all()  # video effect only: no banner yet
+    g.draw_overlay(f)
+    assert f[8:20, 8:40].mean() < 120  # dark banner box, top-left
+    g.update(10.0)
+    f2 = np.full((180, 320, 3), 200, np.uint8)
+    g.draw_overlay(f2)  # done: nothing
+    assert (f2 == 200).all()
+
+
+def _run_orientation_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, vcam_mirror: bool,
+                         glitch: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """Run the app on a clip whose RIGHT half is bright; return (vcam RGB, preview BGR)."""
+    import cv2
+
+    from handexit import main as main_mod
+
+    video = tmp_path / "half.avi"
+    w = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"MJPG"), 10, (320, 180))
+    img = np.full((180, 320, 3), 30, np.uint8)
+    img[:, 160:] = 230
+    for _ in range(4):
+        w.write(img)
+    w.release()
+
+    class FakeRecognizer:
+        def __init__(self, *a: object, **k: object) -> None: ...
+        def process(self, frame: np.ndarray, ts: int) -> list: return []
+        def close(self) -> None: ...
+
+    shown: list[np.ndarray] = []
+
+    class FakePreview:
+        def show(self, frame: np.ndarray, wait_ms: int = 1) -> None:
+            shown.append(frame.copy())
+        def close(self) -> None: ...
+
+    cams: list[FakeCam] = []
+    _fake_pyvirtualcam(monkeypatch, lambda **kw: cams.append(FakeCam(**kw)) or cams[-1])
+    monkeypatch.setattr(main_mod, "Recognizer", FakeRecognizer)
+    monkeypatch.setattr(main_mod, "Preview", FakePreview)
+    cfg = load_config()
+    cfg.settings.camera.width, cfg.settings.camera.height = 320, 180
+    cfg.settings.output.vcam_mirror = vcam_mirror
+    app = App(cfg, video=video, max_frames=3)
+    app.ui.show_hud = False
+    if glitch:
+        app.effects.spawn("glitch", {}, duration_ms=5000)
+        for e in app.effects.effects:
+            e._mode, e._mode_left = "frozen", 10.0  # type: ignore[attr-defined]
+    assert app.run() == 0
+    return cams[0].frames[-1], shown[-1]
+
+
+def test_vcam_gets_true_orientation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    sent, preview = _run_orientation_app(monkeypatch, tmp_path, vcam_mirror=False)
+    assert sent[:, 250].mean() > 200 and sent[:, 60].mean() < 60       # like the real camera
+    assert preview[:, 60].mean() > 200 and preview[:, 250].mean() < 60  # selfie view
+
+
+def test_vcam_mirror_option(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    sent, _ = _run_orientation_app(monkeypatch, tmp_path, vcam_mirror=True)
+    assert sent[:, 60].mean() > 200 and sent[:, 250].mean() < 60
+
+
+def test_banner_top_left_in_both_outputs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    sent, preview = _run_orientation_app(monkeypatch, tmp_path, vcam_mirror=False, glitch=True)
+    banner = render_banner(320, None)
+    bh, bw = banner.shape[:2]
+    for img, left_bg in ((sent, 30), (preview, 230)):
+        # The banner box sits top-left and is not mirrored to the top-right.
+        assert abs(int(img[bh // 2 + 8, 12].mean()) - left_bg) > 40
+        assert abs(int(img[bh // 2 + 8, 320 - 12].mean()) - (230 if left_bg == 30 else 30)) < 10

@@ -78,9 +78,10 @@ def draw_hands(frame: np.ndarray, hands: list[HandFrame]) -> None:
 
 
 def draw_status(
-    frame: np.ndarray, *, dry_run: bool, paused: bool = False, fps: float | None = None
+    frame: np.ndarray, *, dry_run: bool, paused: bool = False, fps: float | None = None,
+    vcam: bool | None = None,
 ) -> None:
-    """Status pill in the top-right corner: ● LIVE / ⏸ PAUSED, plus DRY RUN and fps."""
+    """Status pill in the top-right corner: ● LIVE / ⏸ PAUSED, DRY RUN, VCAM and fps."""
     h, w = frame.shape[:2]
     scale = max(1.0, w / 1280)
     parts: list[tuple[str, tuple[int, int, int]]] = []
@@ -90,6 +91,8 @@ def draw_status(
         parts.append(("* LIVE", GREEN))
     if dry_run:
         parts.append(("DRY RUN", AMBER))
+    if vcam is not None:
+        parts.append(("VCAM", GREEN) if vcam else ("NO VCAM", (150, 150, 150)))
     if fps is not None:
         parts.append((f"{fps:4.1f} fps", WHITE))
 
