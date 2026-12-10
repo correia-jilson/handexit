@@ -3,12 +3,17 @@
 # Per binding:
 #   gesture      required. Built-in (MediaPipe): fist, open_palm, point_up, thumb_down,
 #                thumb_up, victory, love_you. Custom one-hand: call_me, ok_sign, rock_on,
-#                finger_heart, finger_gun, pinch, crossed_fingers. Two-hand: heart_hands.
+#                finger_heart, finger_gun, pinch, crossed_fingers. Two-hand: heart_hands,
+#                x_cross, both_palms, time_out, pray, finger_frame (two-hand gestures win
+#                over the one-hand gestures of the same hands).
 #   hold_ms      how long the gesture must be held before it triggers.
 #   cooldown_ms  minimum time before the same binding can trigger again.
 #   confirm_ms   optional 3-2-1 countdown after the hold (required for destructive actions).
-#   effect       optional: emoji_burst | particles | glitch | checkmark | flames | face_zoom
-#   action       optional: fake_bad_connection | emergency_exit | play_sound | toggle_pause
+#   effect       optional: emoji_burst | particles | glitch | checkmark | flames | face_zoom |
+#                brb_screen (toggles on/off) | thank_you
+#   action       optional: fake_bad_connection | emergency_exit | play_sound | toggle_pause |
+#                toggle_mic | raise_hand (shortcuts from settings.yaml app_profiles) |
+#                snapshot (saves a PNG to settings.snapshot_dir)
 #   duration_ms  optional: how long a timed effect (glitch, face_zoom) lasts.
 #   params       optional: extra settings for the effect/action, e.g.
 #                  emoji_burst: emoji, count (1–50), sparkle (true/false)
@@ -115,3 +120,30 @@ bindings:
     cooldown_ms: 3000
     effect: emoji_burst
     params: { emoji: "🍀", count: 10, sparkle: true }
+
+  # ------------------------------------------------------------ two-hand gesture pack
+
+  - gesture: x_cross          # ✖️ index fingers crossed
+    hold_ms: 800
+    cooldown_ms: 3000
+    action: toggle_mic        # Meet ⌘D
+
+  - gesture: both_palms       # 👐 two open palms side by side
+    hold_ms: 800
+    cooldown_ms: 5000
+    action: raise_hand        # Meet ⌃⌘H
+
+  - gesture: time_out         # T: flat hand on top, other hand's fingertips under it
+    hold_ms: 1000
+    cooldown_ms: 3000
+    effect: brb_screen        # "Be right back" card; do it again to turn it off
+
+  - gesture: pray             # 🙏
+    hold_ms: 600
+    cooldown_ms: 3000
+    effect: thank_you         # "Thank you!" with sparkles
+
+  - gesture: finger_frame     # 🖼 thumbs + index fingers make a rectangle
+    hold_ms: 800
+    cooldown_ms: 5000
+    action: snapshot          # white flash + PNG to ~/Pictures/HandExit

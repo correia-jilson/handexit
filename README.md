@@ -6,7 +6,7 @@ sounds) and **fun effects** (emoji bursts, confetti, hearts). It sends the proce
 out through the OBS virtual camera, so people on Google Meet, FaceTime, WhatsApp, Zoom
 or Microsoft Teams see the effects too.
 
-> **Status:** Phase 5 of 6, plus a one-hand gesture pack (👌 🤘 🫰 👉 🤌 🤞). Gestures trigger video effects (through the OBS virtual
+> **Status:** Phase 5 of 6, plus a one-hand gesture pack (👌 🤘 🫰 👉 🤌 🤞) and a two-hand pack (✖️ 👐 T 🙏 🖼). Gestures trigger video effects (through the OBS virtual
 > camera) and meeting actions (mute, chat message, leave, excuse sounds). Actions run in
 > **dry-run** until you turn it off. Phase 6 (optional) adds a menu-bar app.
 
@@ -104,6 +104,7 @@ every 5 seconds.
 | `p` | Pause or resume gestures |
 | `d` | Turn dry-run on or off |
 | `h` | Show or hide the HUD (skeleton, labels, status) |
+| `s` | In 3 s, save the hands in view (3 frames) to `tests/fixtures/captures/`, for tuning gesture rules. The delay leaves both hands free |
 
 `--video clip.mp4` plays a file instead of the webcam. It loops, and it's mirrored just
 like the camera, so you can test without a webcam.
@@ -127,6 +128,8 @@ fraction of hand size).
 | `flames` | 🔥 rise along the whole bottom edge for ~2 s |
 | `face_zoom` | Smoothly zooms 1.6× (`params.zoom`) on the upper centre of the frame, where your face usually is, for `duration_ms` (default 3 s), then eases back |
 | `emoji_burst` + `sparkle: true` | The burst plus twinkling stars |
+| `brb_screen` | A blurred, darkened freeze of the moment you turned it on, with "Be right back" on top. Stays until the gesture is repeated, fading in and out. The live video underneath is hidden |
+| `thank_you` | "Thank you!" pops in near the top with sparkles (~2 s) |
 | `glitch` | Your video freezes, then pixelates, tears, splits colours and drops to black now and then, under a "⚠️ Your internet connection is unstable" banner. Lasts `duration_ms` (default 8 s), then fades back to live |
 
 HandExit draws emoji with Apple's emoji font and caches them in `assets/emoji_cache/`.
@@ -174,10 +177,20 @@ If the font is missing, it uses plain coloured circles instead. At most
 | 👉 finger gun (index pointing sideways, thumb up) | 0.4 s | 1.5 s | "Pew" sound + 💥 burst at your fingertip |
 | 🤌 pinch (all five fingertips together) | 0.7 s | 5 s | 1.6× zoom on your face for 3 s |
 | 🤞 fingers crossed (index over middle) | 0.6 s | 3 s | 🍀 burst with sparkles |
+| ✖️ X (two pointing index fingers crossed mid-finger) | 0.8 s | 3 s | Toggles your mic in the meeting (Meet ⌘D) |
+| 👐 both palms (two open palms side by side, not touching) | 0.8 s | 5 s | Raises or lowers your hand in the meeting (Meet ⌃⌘H) |
+| T time out (one flat hand level on top, the other's fingertips under its middle) | 1 s | 3 s | Turns the "Be right back" screen on; do it again to turn it off |
+| 🙏 pray (palms together, fingers up) | 0.6 s | 3 s | "Thank you!" with sparkles |
+| 🖼 finger frame (two L-shapes at opposite corners of a rectangle) | 0.8 s | 5 s | Camera flash + saves a PNG of your video to `~/Pictures/HandExit/` |
 
-🤙 ❤️ 👌 🤘 🫰 👉 🤌 🤞 are recognized by HandExit's own landmark rules
+🤙 ❤️ 👌 🤘 🫰 👉 🤌 🤞 ✖️ 👐 T 🙏 🖼 are recognized by HandExit's own landmark rules
 (`handexit/tracking/custom_gestures.py`); the rest come from MediaPipe. A rule always
-wins over MediaPipe's label, and two-hand gestures (❤️) win over one-hand ones.
+wins over MediaPipe's label, and two-hand gestures win over the one-hand gestures of the
+same hands (each hand of a 🖼 alone looks like a 👉, and each hand of a 👐 like a 🖐).
+
+**Raise both hands together** for two-hand gestures. If one hand is up on its own for
+long enough, its one-hand gesture can fire first: for example a single 🖐 held for 1 s
+pauses HandExit before the second palm arrives.
 
 You can edit all of these in `config/gestures.yaml`. After changing sounds, run
 `python scripts/make_sounds.py` again to create any missing `.wav` files.
@@ -188,6 +201,9 @@ You can edit all of these in `config/gestures.yaml`. After changing sounds, run
 |---|---|---|
 | `fake_bad_connection` | ✌️ | Mutes your mic (if `mute_on_glitch: true`) while the glitch plays. It **never unmutes you automatically**: when the glitch ends, the preview reminds you that you're still muted |
 | `emergency_exit` | 🤙 + countdown | Brings the app to the front → opens the chat → types the message → Return → waits 3 s → leaves |
+| `toggle_mic` | ✖️ | Brings the app to the front and presses its `toggle_mic` shortcut (mute ↔ unmute) |
+| `raise_hand` | 👐 | Brings the app to the front and presses its `raise_hand` shortcut (Meet ⌃⌘H, Zoom ⌥Y, Teams ⌘⇧K; none in FaceTime or WhatsApp) |
+| `snapshot` | 🖼 | Saves what the virtual camera sends (effects included, HUD excluded, the right way round) as a PNG in `snapshot_dir` (default `~/Pictures/HandExit/`). It never touches the meeting app, so it also saves in dry-run |
 | `play_sound` | ☝️ (doorbell), 👉 (pew) | Plays `assets/sounds/<sound>` through your speakers, so your mic picks it up like a real doorbell. Add your own `.wav`, `.mp3` or `.aiff` files there |
 
 Actions run in the background, so the video never stalls. **To stop an action that's

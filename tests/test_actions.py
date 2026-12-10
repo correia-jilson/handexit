@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from handexit.actions import applescript as applescript_mod
@@ -250,7 +251,7 @@ def test_dry_run_logs_steps(world, caplog: pytest.LogCaptureFixture) -> None:  #
 
 
 @pytest.mark.parametrize("app", ["meet", "facetime", "whatsapp", "zoom", "teams"])
-@pytest.mark.parametrize("gesture", [EXIT, GLITCH, SOUND, "finger_gun"])
+@pytest.mark.parametrize("gesture", [EXIT, GLITCH, SOUND, "finger_gun", "x_cross", "both_palms"])
 def test_every_action_dry_runs_without_side_effects(world, app: str, gesture: str) -> None:  # noqa: ANN001
     world.s.target_app = app
     world.script.running |= {"Microsoft Teams"}
@@ -813,3 +814,111 @@ def test_app_live_warning_without_accessibility(app, monkeypatch: pytest.MonkeyP
     assert app.cfg.settings.dry_run is False
     assert "LIVE mode" in caplog.text and "Accessibility" in caplog.text
     assert any("no Accessibility" in t.text for t in app.toasts.active(0))
+
+
+# ============================================================ two-hand pack actions
+
+
+def test_live_meet_toggle_mic(live) -> None:  # noqa: ANN001
+    res = live.runner.run_sync(binding(live.cfg, "x_cross"))
+    assert res.ok, res.error
+    assert ("focus_tab", "Google Chrome", 1, 2) in live.script.calls
+    assert live.kb.sent == [("press", "⌘D", "Google Chrome")]
+    # Unlike the fake bad connection, a deliberate toggle isn't a "still muted" reminder.
+    assert not any(n.kind == "muted" for n in live.notices)
+
+
+def test_live_meet_raise_hand(live) -> None:  # noqa: ANN001
+    res = live.runner.run_sync(binding(live.cfg, "both_palms"))
+    assert res.ok, res.error
+    assert live.kb.sent == [("press", "⌃⌘H", "Google Chrome")]
+    assert any("Hand raised" in n.text for n in live.notices)
+
+
+@pytest.mark.parametrize("gesture", ["x_cross", "both_palms"])
+def test_live_profile_steps_never_go_to_wrong_app(live, gesture: str) -> None:  # noqa: ANN001
+    live.script.steal_focus_after = 1  # Slack grabs focus right before the key press
+    res = live.runner.run_sync(binding(live.cfg, gesture))
+    assert not res.ok and "stopped before sending keys" in res.error
+    assert live.kb.sent == []
+
+
+@pytest.mark.parametrize("gesture", ["x_cross", "both_palms"])
+def test_live_profile_steps_need_meet_tab(live, gesture: str) -> None:  # noqa: ANN001
+    live.script.tabs = [(1, 1, "https://docs.google.com/")]
+    res = live.runner.run_sync(binding(live.cfg, gesture))
+    assert not res.ok and "no Google Meet call tab" in res.error
+    assert live.kb.sent == []
+
+
+def test_raise_hand_unavailable_warns(live) -> None:  # noqa: ANN001
+    live.s.target_app = "facetime"
+    res = live.runner.run_sync(binding(live.cfg, "both_palms"))
+    assert res.ok and live.kb.sent == [] and live.script.mutating() == []
+    assert any("app_profiles.facetime.raise_hand" in n.text for n in live.notices)
+
+
+def test_dry_run_raise_hand_logs_plan(world) -> None:  # noqa: ANN001
+    res = world.runner.run_sync(binding(world.cfg, "both_palms"))
+    assert res.ok and res.steps == ["would bring Google Chrome (Google Meet tab) to the front",
+                                    "would raise/lower your hand: ⌃⌘H"]
+    assert world.kb.sent == []
+
+
+def test_snapshot_is_not_run_as_keyboard_action(world) -> None:  # noqa: ANN001
+    assert world.runner.run(binding(world.cfg, "finger_frame")) is None
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_save_snapshot_writes_png(world, tmp_path: Path, dry_run: bool) -> None:  # noqa: ANN001
+    import cv2
+
+    world.s.dry_run = dry_run
+    world.s.snapshot_dir = str(tmp_path / "shots")
+    frame = np.zeros((36, 64, 3), np.uint8)
+    frame[:, :32] = (0, 0, 255)
+    res = world.runner.save_snapshot(frame, now=0).result()
+    res2 = world.runner.save_snapshot(frame, now=0).result()  # same second: no overwrite
+    files = sorted((tmp_path / "shots").glob("handexit-*.png"))
+    assert res.ok and res2.ok and len(files) == 2
+    img = cv2.imread(str(files[0]))
+    assert img.shape == (36, 64, 3) and tuple(img[0, 0]) == (0, 0, 255)
+    assert world.kb.sent == [] and world.script.calls == []
+    assert any("Snapshot saved" in n.text for n in world.notices)
+
+
+def test_save_snapshot_failure_is_reported(world, tmp_path: Path) -> None:  # noqa: ANN001
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    world.s.snapshot_dir = str(blocker / "sub")  # parent is a file: can't mkdir
+    res = world.runner.save_snapshot(np.zeros((4, 4, 3), np.uint8)).result()
+    assert not res.ok and any(n.level == "error" for n in world.notices)
+
+
+def test_app_snapshot_saves_clean_unmirrored_frame_then_flashes(app, tmp_path: Path) -> None:  # noqa: ANN001
+    from handexit.effects.cards import Flash
+    from handexit.tracking.engine import Triggered
+
+    saved: list[np.ndarray] = []
+    app.actions.save_snapshot = lambda f: saved.append(f)  # type: ignore[attr-defined]
+    app.dispatch([Triggered(binding(app.cfg, "finger_frame"), (0.5, 0.5), 0)])
+    assert app.ui.snapshot_pending and app.actions.ran == []
+    frame = np.zeros((72, 128, 3), np.uint8)
+    frame[:, :64] = 255  # mirrored view: left half white
+    app.take_snapshot(frame)
+    assert not app.ui.snapshot_pending and len(saved) == 1
+    assert saved[0][:, 64:].mean() == 255 and saved[0][:, :64].mean() == 0  # true orientation
+    assert frame[:, :64].mean() == 255  # live frame untouched
+    assert app.effects.has(Flash)
+
+
+def test_app_time_out_toggles_brb(app) -> None:  # noqa: ANN001
+    from handexit.tracking.engine import Triggered
+
+    t = binding(app.cfg, "time_out")
+    app.dispatch([Triggered(t, None, 0)])
+    assert app.effects.brb_on()
+    app.dispatch([Triggered(t, None, 0)])
+    assert not app.effects.brb_on()
+    texts = [x.text for x in app.toasts.active(0)]
+    assert texts[0].startswith("BRB screen on") and texts[1] == "BRB screen off"

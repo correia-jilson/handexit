@@ -28,14 +28,18 @@ BUILTIN_GESTURES: frozenset[str] = frozenset(
 CUSTOM_GESTURES: frozenset[str] = frozenset({
     "call_me", "heart_hands", "ok_sign", "rock_on", "finger_heart", "finger_gun", "pinch",
     "crossed_fingers",
+    # two hands
+    "x_cross", "both_palms", "time_out", "pray", "finger_frame",
 })
 KNOWN_GESTURES: frozenset[str] = BUILTIN_GESTURES | CUSTOM_GESTURES
 
 KNOWN_EFFECTS: frozenset[str] = frozenset(
-    {"emoji_burst", "particles", "glitch", "checkmark", "flames", "face_zoom"}
+    {"emoji_burst", "particles", "glitch", "checkmark", "flames", "face_zoom", "brb_screen",
+     "thank_you"}
 )
 KNOWN_ACTIONS: frozenset[str] = frozenset(
-    {"fake_bad_connection", "emergency_exit", "play_sound", "toggle_pause"}
+    {"fake_bad_connection", "emergency_exit", "play_sound", "toggle_pause", "toggle_mic",
+     "raise_hand", "snapshot"}
 )
 # Actions that leave a meeting or send a message: they must have a confirm countdown.
 DESTRUCTIVE_ACTIONS: frozenset[str] = frozenset({"emergency_exit"})
@@ -47,7 +51,8 @@ ANCHORS: frozenset[str] = frozenset({"wrist", "index_tip", "thumb_tip", "palm", 
 _SHORTCUT_RE = re.compile(r"^((cmd|ctrl|alt|shift)\+)*([a-z0-9]|return|escape|esc|tab|space|delete|f[0-9]{1,2})$")
 # "menu:Video > Mute": click a menu-bar item by name instead of sending keys.
 _MENU_RE = re.compile(r"^menu:\s*[^>\s][^>]*(>\s*[^>\s][^>]*)+$")
-_PROFILE_SHORTCUT_KEYS = ("toggle_mic", "toggle_camera", "open_chat", "leave", "leave_confirm")
+_PROFILE_SHORTCUT_KEYS = ("toggle_mic", "toggle_camera", "open_chat", "leave", "leave_confirm",
+                          "raise_hand")
 
 
 class ConfigError(ValueError):
@@ -106,6 +111,7 @@ class AppProfile:
     open_chat: str = ""
     leave: str = ""
     leave_confirm: str = ""
+    raise_hand: str = ""
     url_match: str = ""
 
 
@@ -119,6 +125,7 @@ class Settings:
     output: OutputSettings = field(default_factory=OutputSettings)
     mute_on_glitch: bool = True
     pause_hotkey: str = "<ctrl>+<alt>+p"
+    snapshot_dir: str = "~/Pictures/HandExit"
     app_profiles: dict[str, AppProfile] = field(default_factory=dict)
 
 
@@ -248,6 +255,7 @@ def _validate_settings(s: Settings) -> None:
 
     _check(s.output.max_particles >= 0, "output.max_particles: must be ≥ 0")
     _check(bool(s.pause_hotkey.strip()), "pause_hotkey: must not be empty")
+    _check(bool(s.snapshot_dir.strip()), "snapshot_dir: must not be empty")
 
     for app, prof in s.app_profiles.items():
         _check(app in get_args(AppName),

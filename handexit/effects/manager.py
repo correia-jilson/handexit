@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 
 from handexit.effects.base import Effect, to_pixels
+from handexit.effects.cards import BrbScreen, Flash, ThankYou
 from handexit.effects.emoji_burst import EmojiBurst, Flames, mini_hearts
 from handexit.effects.glitch import Glitch
 from handexit.effects.particles import Confetti, Fireworks, Hearts, Sparkles
@@ -71,6 +72,17 @@ class EffectManager:
             self.effects = [e for e in self.effects if not isinstance(e, FaceZoom)]
             hold_s = (duration_ms or 3000) / 1000
             effect = FaceZoom(size, zoom=float(params.get("zoom", 1.6)), hold_s=hold_s)
+        elif name == "brb_screen":
+            # A toggle: the second one turns the card off (it fades out, then finishes).
+            current = next((e for e in self.effects if isinstance(e, BrbScreen) and e.on), None)
+            if current is not None:
+                current.turn_off()
+                return current
+            effect = BrbScreen(size)
+        elif name == "thank_you":
+            effect = ThankYou(size, text=str(params.get("text", "Thank you!")), rng=self.rng)
+        elif name == "flash":
+            effect = Flash()
         else:
             log.error("Unknown effect %r", name)
             return None
@@ -88,6 +100,9 @@ class EffectManager:
     @property
     def particle_count(self) -> int:
         return sum(e.particle_count for e in self.effects)
+
+    def brb_on(self) -> bool:
+        return any(isinstance(e, BrbScreen) and e.on for e in self.effects)
 
     def has(self, cls: type) -> bool:
         return any(isinstance(e, cls) for e in self.effects)

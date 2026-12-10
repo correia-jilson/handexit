@@ -4,6 +4,9 @@
   spawned separately. Never unmutes automatically: the HUD shows a reminder instead.
 - ``emergency_exit``: activate app → open chat → type message → Return → wait → leave.
 - ``play_sound``: ``afplay`` a sound from ``assets/sounds``.
+- ``toggle_mic`` / ``raise_hand``: activate the app and press that profile shortcut.
+- ``snapshot``: save a frame (handed over by the main loop) as a PNG. It never touches
+  the meeting app, so it runs the same in dry-run.
 
 Actions run on a small thread pool; keyboard/menu actions are serialized with a lock so
 two sequences never interleave keystrokes.
@@ -13,9 +16,14 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
+
+import cv2
+import numpy as np
 
 from handexit.actions.applescript import AppleScript
 from handexit.actions.apps import resolve_profile
@@ -76,7 +84,7 @@ class ActionRunner:
     def run(self, binding: Binding) -> Future[ActionResult] | None:
         """Start ``binding.action`` in the background; returns its Future (None if no-op)."""
         name = binding.action
-        if name is None or name == "toggle_pause":
+        if name is None or name in self.NOT_RUN_HERE:
             return None
         handler = self._handlers().get(name)
         if handler is None:
@@ -90,6 +98,36 @@ class ActionRunner:
         with self._active_lock:
             self._active.add(ctx)
         return self.executor.submit(self._execute, handler, binding, ctx)
+
+    # Handled elsewhere: pause by the engine, snapshot by the main loop (it owns the frame).
+    NOT_RUN_HERE = frozenset({"toggle_pause", "snapshot"})
+
+    def save_snapshot(self, frame: np.ndarray, now: float | None = None) -> Future[ActionResult]:
+        """Write ``frame`` (BGR) to ``settings.snapshot_dir`` in the background."""
+        ctx = ActionContext(name="snapshot", dry_run=self.settings.dry_run, notify=self.notify)
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+        folder = Path(self.settings.snapshot_dir).expanduser()
+
+        def write() -> ActionResult:
+            path = folder / f"handexit-{stamp}.png"
+            n = 1
+            while path.exists():
+                n += 1
+                path = folder / f"handexit-{stamp}-{n}.png"
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                if not cv2.imwrite(str(path), frame):
+                    raise OSError("OpenCV couldn't write the image")
+            except OSError as exc:
+                log.error("[snapshot] couldn't save to %s: %s", folder, exc)
+                self.notify(Notice(f"Snapshot failed: {exc}"[:90], "error"))
+                return ActionResult("snapshot", False, ctx.steps, str(exc))
+            ctx.steps.append(f"saved {path}")
+            log.info("[snapshot] saved %s", path)
+            self.notify(Notice(f"Snapshot saved: {path.name}", "ok"))
+            return ActionResult("snapshot", True, ctx.steps)
+
+        return self.executor.submit(write)
 
     def run_sync(self, binding: Binding) -> ActionResult | None:
         fut = self.run(binding)
@@ -122,6 +160,8 @@ class ActionRunner:
             "fake_bad_connection": self._fake_bad_connection,
             "emergency_exit": self._emergency_exit,
             "play_sound": self._play_sound,
+            "toggle_mic": self._toggle_mic,
+            "raise_hand": self._raise_hand,
         }
 
     def _execute(self, handler: Callable[[Binding, ActionContext], None], binding: Binding,
@@ -216,3 +256,23 @@ class ActionRunner:
         self.sounds.play(name)
         self.notify(Notice(f"Playing {name}", "ok"))
 
+    def _press_profile_step(self, ctx: ActionContext, key: str, purpose: str, done: str) -> None:
+        """Activate the meeting app and do profile step ``key`` (e.g. ``raise_hand``)."""
+        target = self._target(ctx)
+        if target.step_for(key) is None:
+            target.send(key, purpose)  # logs the skip
+            self.notify(Notice(f"Can't {purpose} in {target.label}: set app_profiles.{target.app}.{key}",
+                               "warn"))
+            return
+        with self._ui_lock:
+            self._preflight(ctx)
+            target.activate()
+            target.send(key, purpose)
+        self.notify(Notice(f"DRY RUN: would {purpose} in {target.label}" if ctx.dry_run
+                           else f"{done} in {target.label}", "ok"))
+
+    def _toggle_mic(self, binding: Binding, ctx: ActionContext) -> None:
+        self._press_profile_step(ctx, "toggle_mic", "toggle the mic", "Mic toggled")
+
+    def _raise_hand(self, binding: Binding, ctx: ActionContext) -> None:
+        self._press_profile_step(ctx, "raise_hand", "raise/lower your hand", "Hand raised/lowered")

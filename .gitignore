@@ -8,3 +8,4 @@ models/*.task
 assets/emoji_cache/*
 !assets/emoji_cache/.gitkeep
 assets/sounds/*.wav
+tests/fixtures/captures/

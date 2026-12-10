@@ -378,6 +378,8 @@ def manager(emoji: EmojiRenderer) -> EffectManager:
     ("checkmark", {}),
     ("flames", {}),
     ("face_zoom", {"zoom": 1.6}),
+    ("thank_you", {}),
+    ("flash", {}),
 ])
 def test_manager_spawns_and_finishes(manager: EffectManager, name: str, params: dict) -> None:
     assert manager.spawn(name, params, (0.5, 0.5), duration_ms=1000) is not None
@@ -763,3 +765,146 @@ def test_sparkle_param_adds_sparkles(manager: EffectManager) -> None:
     manager.clear()
     manager.spawn("emoji_burst", {"emoji": "👍"}, (0.5, 0.5))
     assert not manager.has(Sparkles)
+
+
+# ------------------------------------------------------------------ cards (stage 2)
+
+from handexit.effects.cards import BrbScreen, Flash, ThankYou, text_sprite  # noqa: E402
+
+
+def test_text_sprite_is_trimmed_bgra() -> None:
+    sp = text_sprite("Thank you!", 80)
+    assert sp.ndim == 3 and sp.shape[2] == 4 and sp.dtype == np.uint8
+    assert sp[:, :, 3].any() and sp.shape[1] > sp.shape[0]
+    assert sp[:, 0, 3].any() and sp[0, :, 3].any()  # no empty border
+    assert text_sprite("Thank you!", 80) is sp  # cached
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_brb_fades_in_freezes_and_toggles_off(size: tuple[int, int]) -> None:
+    h, w = size
+    brb = BrbScreen((w, h), fade_s=0.3)
+    live = np.full((h, w, 3), 200, np.uint8)
+    live[:, : w // 2] = 20
+    f = live.copy()
+    brb.update(DT)
+    brb.draw(f)
+    brb.draw_overlay(f)
+    assert 0 < brb.level < 1 and f.shape == (h, w, 3) and f.dtype == np.uint8
+    for _ in range(20):
+        brb.update(DT)
+    assert brb.level == 1 and brb.on and not brb.done
+    # Fully shown: the frame is the frozen card, whatever the live video does now.
+    moving = np.full((h, w, 3), 90, np.uint8)
+    brb.draw(moving)
+    assert brb.card is not None and np.array_equal(moving, brb.card)
+    brb.turn_off()
+    for _ in range(20):
+        brb.update(DT)
+    assert brb.done and not brb.on
+
+
+def test_brb_card_is_blurred_and_darkened() -> None:
+    f = np.zeros((90, 160, 3), np.uint8)
+    f[:, ::2] = 255  # sharp stripes
+    card = BrbScreen.make_card(f)
+    assert card.std() < f.std() / 4 and card.mean() < f.mean()
+
+
+def test_brb_text_only_in_overlay() -> None:
+    brb = BrbScreen((320, 180), fade_s=0.01)
+    brb.update(1.0)
+    f = np.zeros((180, 320, 3), np.uint8)
+    brb.draw(f)
+    plain = f.copy()
+    brb.draw_overlay(f)
+    assert (f != plain).any()
+
+
+def test_manager_brb_toggle(manager: EffectManager) -> None:
+    first = manager.spawn("brb_screen")
+    assert isinstance(first, BrbScreen) and manager.brb_on()
+    again = manager.spawn("brb_screen")
+    assert again is first and not manager.brb_on()
+    for _ in range(30):
+        manager.update(DT)
+    assert not manager.has(BrbScreen)
+    manager.spawn("brb_screen")
+    assert manager.brb_on()
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_thank_you_pops_sparkles_and_finishes(size: tuple[int, int]) -> None:
+    h, w = size
+    ty = ThankYou((w, h), rng=np.random.default_rng(5))
+    f = _frame(size)
+    peak = 0
+    for i in range(400):
+        ty.update(DT)
+        ty.draw(f)
+        ty.draw_overlay(f)
+        peak = max(peak, ty.particle_count)
+        assert f.shape == (h, w, 3) and f.dtype == np.uint8
+        if ty.done:
+            break
+    assert ty.done and 1.9 <= (i + 1) * DT <= 3.5
+    assert peak > 0
+
+
+def test_thank_you_drops_particles_for_cap() -> None:
+    ty = ThankYou((640, 360), rng=np.random.default_rng(6))
+    ty.update(1.0)
+    n = ty.particle_count
+    assert n > 0 and ty.drop_oldest(n + 10) == n and ty.particle_count == 0
+
+
+def test_flash_whitens_then_fades() -> None:
+    fl = Flash(life=0.3)
+    f = np.zeros((20, 20, 3), np.uint8)
+    fl.draw(f)
+    assert f.mean() > 200
+    fl.update(0.2)
+    g = np.zeros((20, 20, 3), np.uint8)
+    fl.draw(g)
+    assert 0 < g.mean() < f.mean()
+    fl.update(0.2)
+    assert fl.done
+
+
+def test_s_key_saves_hand_capture(tmp_path: Path) -> None:
+    import json
+
+    from handgen import load_fixture, make_pose
+
+    app = App(load_config())
+    assert app.save_hand_capture(tmp_path) is None  # no hands yet
+    app.ui.raw_hands = [make_pose("open_palm"), make_pose("fist", handedness="Left")]
+    path = app.save_hand_capture(tmp_path)
+    assert path is not None and path.parent == tmp_path
+    data = json.loads(path.read_text())
+    assert data["aspect"] == pytest.approx(16 / 9) and len(data["hands"]) == 2
+    import handgen
+    old = handgen.FIXTURES
+    handgen.FIXTURES = tmp_path.parent
+    try:
+        hands = load_fixture(f"{tmp_path.name}/{path.stem}")
+    finally:
+        handgen.FIXTURES = old
+    assert [h.gesture for h in hands] == ["open_palm", "fist"]
+    assert np.allclose(hands[0].landmarks, app.ui.raw_hands[0].landmarks, atol=1e-4)
+
+
+def test_s_key_captures_after_a_delay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from handgen import make_two
+
+    app = App(load_config())
+    monkeypatch.setattr(App, "CAPTURE_DIR", tmp_path)
+    app.ui.raw_hands = list(make_two("pray"))
+    app.handle_key("s")
+    app.run_due_captures()
+    assert list(tmp_path.glob("*.json")) == []  # not yet: hands are still busy
+    app.now_ms = 3000
+    app.run_due_captures()
+    app.now_ms = 3700
+    app.run_due_captures()
+    assert len(list(tmp_path.glob("*.json"))) == 3 and app.ui.capture_at_ms == []

@@ -15,7 +15,12 @@ One hand:
 
 Two hands (checked first; they win over the one-hand labels of the hands involved):
 
+- ``pray`` 🙏: palms together, fingers up, wrists and fingertips close.
 - ``heart_hands`` ❤️: index tips touching and thumb tips touching.
+- ``x_cross`` ✖️: two pointing index fingers crossing each other mid-finger.
+- ``time_out`` T: one flat hand horizontal, the other's fingertips touching it from below.
+- ``finger_frame`` 🖼: two L-shapes (thumb + index) at opposite corners of a rectangle.
+- ``both_palms`` 👐: two open palms side by side, fingers up, not touching.
 
 Every distance is divided by the hand size (wrist → middle-finger MCP), so the rules
 work at any distance from the camera. Landmarks are normalized separately on x (by
@@ -43,11 +48,13 @@ from handexit.tracking.types import (
     MIDDLE_PIP,
     MIDDLE_TIP,
     PINKY_MCP,
+    RING_MCP,
     PINKY_PIP,
     PINKY_TIP,
     RING_PIP,
     RING_TIP,
     THUMB_IP,
+    THUMB_MCP,
     THUMB_TIP,
     WRIST,
     HandFrame,
@@ -97,6 +104,34 @@ class RuleThresholds:
     # ... and at least this far (hand sizes) from the index finger itself. A finger
     # heart 🫰 also has the thumb out and the index straight, but the thumb lies on it.
     gun_thumb_gap: float = 0.45
+    # heart_hands vs pray: palm centres at least this far apart (hand sizes) means
+    # there's a hole between the hands (a heart); closer means palms pressed (pray).
+    palms_touch: float = 0.9
+    # pray: wrists and middle fingertips each closer than this (hand sizes).
+    pray_touch: float = 1.0
+    # "Up" / "level" for pray, both_palms and time_out: within this many degrees.
+    upright_deg: float = 40.0
+    # both_palms: palm centres at least this far apart (not touching) ...
+    palms_min_gap: float = 1.2
+    # ... at most this far apart (raised about shoulder-width apart is ~5–7 hand sizes;
+    # hands at opposite edges of the frame are ~12) ...
+    palms_max_gap: float = 9.0
+    # ... and at most this far apart vertically (hand sizes).
+    palms_max_dy: float = 1.5
+    # x_cross: the crossing point must lie in this part of each finger (MCP=0 → tip=1),
+    # so fingertips merely touching (e.g. heart hands) don't count.
+    cross_span: tuple[float, float] = (0.2, 0.95)
+    # x_cross: the fingers meet at least this steeply (degrees); two fingers pointing
+    # straight at each other (e.g. two finger guns) aren't an X.
+    cross_min_angle: float = 35.0
+    # time_out: the upright hand's fingertips within this distance (hand sizes) of the
+    # flat hand, along this stretch of it (wrist=0 → middle fingertip=1).
+    tee_touch: float = 0.6
+    tee_span: tuple[float, float] = (0.15, 0.95)
+    # finger_frame: angle between each hand's thumb and index (degrees) ...
+    frame_angle: tuple[float, float] = (45.0, 135.0)
+    # ... and the two corners at least this far apart (hand sizes).
+    frame_min_diag: float = 1.5
     # Ignore hands smaller than this (normalized height units): too far away to judge.
     min_hand_size: float = 0.02
 
@@ -235,7 +270,6 @@ ONE_HAND_RULES: dict[str, Callable[[_Hand], bool]] = {
     "call_me": _call_me,
 }
 ONE_HAND_GESTURES = frozenset(ONE_HAND_RULES)
-TWO_HAND_GESTURES = frozenset({"heart_hands"})
 
 
 def one_hand_gesture(hand: HandFrame, aspect: float = 16 / 9,
@@ -283,12 +317,176 @@ def is_heart_hands(
         return False
     index_meet = (pa[INDEX_TIP] + pb[INDEX_TIP]) / 2
     thumb_meet = (pa[THUMB_TIP] + pb[THUMB_TIP]) / 2
-    return _dist(index_meet, thumb_meet) / size >= t.heart_min_gap
+    if _dist(index_meet, thumb_meet) / size < t.heart_min_gap:
+        return False
+    # Palms pressed together (🙏) also have index and thumb tips touching: a heart
+    # needs the hole between the hands.
+    return _dist(_palm_xy(pa), _palm_xy(pb)) / size >= t.palms_touch
 
 
+def _palm_xy(pts: np.ndarray) -> np.ndarray:
+    return pts[[WRIST, INDEX_MCP, MIDDLE_MCP, RING_MCP, PINKY_MCP]].mean(axis=0)
+
+
+# --------------------------------------------------------------------------- two hands
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    n = float(np.linalg.norm(v))
+    return v / n if n > 1e-12 else v * 0.0
+
+
+def _angle_from(v: np.ndarray, ref: tuple[float, float]) -> float:
+    """Angle in degrees between vector ``v`` and direction ``ref``."""
+    c = float(np.clip(_unit(v) @ np.array(ref), -1.0, 1.0))
+    return float(np.degrees(np.arccos(c)))
+
+
+def _pointing(h: _Hand) -> np.ndarray:
+    """Direction the hand points: wrist → middle fingertip."""
+    return h.pts[MIDDLE_TIP] - h.pts[WRIST]
+
+
+def _upright(h: _Hand) -> bool:
+    return _angle_from(_pointing(h), (0.0, -1.0)) <= h.t.upright_deg  # −y is up
+
+
+def _level(h: _Hand) -> bool:
+    a = _angle_from(_pointing(h), (1.0, 0.0))
+    return min(a, 180.0 - a) <= h.t.upright_deg
+
+
+def _flat(h: _Hand) -> bool:
+    return h.extended("index", "middle", "ring", "pinky")
+
+
+def _open_palm(h: _Hand) -> bool:
+    return _flat(h) and h.thumb_out
+
+
+def _palm_centre(h: _Hand) -> np.ndarray:
+    return h.pts[[WRIST, INDEX_MCP, MIDDLE_MCP, RING_MCP, PINKY_MCP]].mean(axis=0)
+
+
+def _pair(a: HandFrame, b: HandFrame, aspect: float, t: RuleThresholds) -> tuple[_Hand, _Hand, float] | None:
+    ha, hb = _Hand(a, aspect, t), _Hand(b, aspect, t)
+    if not (ha.valid and hb.valid):
+        return None
+    return ha, hb, (ha.size + hb.size) / 2
+
+
+def _segment_param(p0: np.ndarray, p1: np.ndarray, q0: np.ndarray, q1: np.ndarray) -> tuple[float, float] | None:
+    """Where segments p0→p1 and q0→q1 cross, as fractions along each; None if parallel."""
+    r, s = p1 - p0, q1 - q0
+    denom = r[0] * s[1] - r[1] * s[0]
+    if abs(denom) < 1e-12:
+        return None
+    d = q0 - p0
+    return (d[0] * s[1] - d[1] * s[0]) / denom, (d[0] * r[1] - d[1] * r[0]) / denom
+
+
+def is_pray(a: HandFrame, b: HandFrame, aspect: float = 16 / 9, t: RuleThresholds = RuleThresholds()) -> bool:
+    pair = _pair(a, b, aspect, t)
+    if pair is None:
+        return False
+    ha, hb, size = pair
+    if not all(h.extended("middle") and _upright(h) for h in (ha, hb)):
+        return False
+    return (_dist(_palm_centre(ha), _palm_centre(hb)) / size < t.palms_touch
+            and _dist(ha.pts[WRIST], hb.pts[WRIST]) / size <= t.pray_touch
+            and _dist(ha.pts[MIDDLE_TIP], hb.pts[MIDDLE_TIP]) / size <= t.pray_touch)
+
+
+def is_both_palms(a: HandFrame, b: HandFrame, aspect: float = 16 / 9, t: RuleThresholds = RuleThresholds()) -> bool:
+    pair = _pair(a, b, aspect, t)
+    if pair is None:
+        return False
+    ha, hb, size = pair
+    if not all(_open_palm(h) and _upright(h) for h in (ha, hb)):
+        return False
+    gap = _palm_centre(ha) - _palm_centre(hb)
+    return (t.palms_min_gap <= float(np.linalg.norm(gap)) / size <= t.palms_max_gap
+            and abs(gap[1]) / size <= t.palms_max_dy)
+
+
+def is_x_cross(a: HandFrame, b: HandFrame, aspect: float = 16 / 9, t: RuleThresholds = RuleThresholds()) -> bool:
+    pair = _pair(a, b, aspect, t)
+    if pair is None:
+        return False
+    ha, hb, _ = pair
+    if not all(h.extended("index") and h.curled("middle", "ring", "pinky") for h in (ha, hb)):
+        return False
+    da = ha.pts[INDEX_TIP] - ha.pts[INDEX_MCP]
+    db = hb.pts[INDEX_TIP] - hb.pts[INDEX_MCP]
+    ang = _angle_from(da, tuple(_unit(db)))  # type: ignore[arg-type]
+    if min(ang, 180.0 - ang) < t.cross_min_angle:
+        return False
+    hit = _segment_param(ha.pts[INDEX_MCP], ha.pts[INDEX_TIP], hb.pts[INDEX_MCP], hb.pts[INDEX_TIP])
+    lo, hi = t.cross_span
+    return hit is not None and lo <= hit[0] <= hi and lo <= hit[1] <= hi
+
+
+def _tee(bar: _Hand, stem: _Hand, size: float, t: RuleThresholds) -> bool:
+    if not (_flat(bar) and _level(bar) and _flat(stem) and _upright(stem)):
+        return False
+    tips = (stem.pts[INDEX_TIP] + stem.pts[MIDDLE_TIP]) / 2
+    a, b = bar.pts[WRIST], bar.pts[MIDDLE_TIP]
+    ab = b - a
+    k = float((tips - a) @ ab / max(1e-12, float(ab @ ab)))
+    if not t.tee_span[0] <= k <= t.tee_span[1]:
+        return False
+    if _dist(tips, a + k * ab) / size > t.tee_touch:
+        return False
+    # The stem comes from below: its wrist is well under the bar.
+    return stem.pts[WRIST][1] > (a + k * ab)[1] + size
+
+
+def is_time_out(a: HandFrame, b: HandFrame, aspect: float = 16 / 9, t: RuleThresholds = RuleThresholds()) -> bool:
+    pair = _pair(a, b, aspect, t)
+    if pair is None:
+        return False
+    ha, hb, size = pair
+    return _tee(ha, hb, size, t) or _tee(hb, ha, size, t)
+
+
+def is_finger_frame(a: HandFrame, b: HandFrame, aspect: float = 16 / 9,
+                    t: RuleThresholds = RuleThresholds()) -> bool:
+    pair = _pair(a, b, aspect, t)
+    if pair is None:
+        return False
+    ha, hb, size = pair
+    dirs = []
+    for h in (ha, hb):
+        if not (h.thumb_out and h.extended("index") and h.curled("middle", "ring", "pinky")):
+            return False
+        idx = _unit(h.pts[INDEX_TIP] - h.pts[INDEX_MCP])
+        thb = _unit(h.pts[THUMB_TIP] - h.pts[THUMB_MCP])
+        if not t.frame_angle[0] <= _angle_from(idx, tuple(thb)) <= t.frame_angle[1]:  # type: ignore[arg-type]
+            return False
+        dirs.append((idx, thb))
+    diag = hb.pts[INDEX_MCP] - ha.pts[INDEX_MCP]
+    if float(np.linalg.norm(diag)) / size < t.frame_min_diag:
+        return False
+    (ia, ta), (ib, tb) = dirs
+    # Each hand's thumb and index point into the rectangle (towards the other corner),
+    # and the two index fingers point roughly opposite ways.
+    return (ia @ diag > 0 and ta @ diag > 0 and ib @ -diag > 0 and tb @ -diag > 0
+            and float(ia @ ib) < -0.5)
+
+
+# Checked in order. pray comes before heart_hands: palms pressed together also have
+# index tips and thumb tips touching.
 TWO_HAND_RULES: dict[str, Callable[[HandFrame, HandFrame, float, RuleThresholds], bool]] = {
+    "pray": is_pray,
     "heart_hands": is_heart_hands,
+    "x_cross": is_x_cross,
+    "time_out": is_time_out,
+    "finger_frame": is_finger_frame,
+    "both_palms": is_both_palms,
 }
+
+
+TWO_HAND_GESTURES = frozenset(TWO_HAND_RULES)
 
 
 class CustomGestures:

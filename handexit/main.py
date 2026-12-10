@@ -14,6 +14,7 @@ frame loop.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import queue
 import sys
@@ -150,6 +151,9 @@ class UiState:
     quit: bool = False
     glitching: bool = False
     muted_by_glitch: bool = False
+    snapshot_pending: bool = False
+    raw_hands: list[HandFrame] = field(default_factory=list)  # last frame, before custom rules
+    capture_at_ms: list[int] = field(default_factory=list)    # pending delayed captures
     last_labels: dict[str, str] = field(default_factory=dict)
 
 
@@ -194,6 +198,52 @@ class App:
         elif key == "h":
             self.ui.show_hud = not self.ui.show_hud
             log.info("HUD %s", "shown" if self.ui.show_hud else "hidden")
+        elif key == "s":
+            self.schedule_capture()
+
+    CAPTURE_DELAY_MS = 3000
+    CAPTURE_SHOTS = (0, 300, 600)  # three frames, so one blink of the tracker doesn't spoil it
+
+    def schedule_capture(self) -> None:
+        """Capture in 3 s, so both hands are free to make the gesture."""
+        start = self.now_ms + self.CAPTURE_DELAY_MS
+        self.ui.capture_at_ms = [start + d for d in self.CAPTURE_SHOTS]
+        log.info("Capturing hands in %d s: make the gesture now", self.CAPTURE_DELAY_MS // 1000)
+        self.toasts.add("Capturing in 3 s: make the gesture", self.now_ms,
+                        duration_ms=self.CAPTURE_DELAY_MS, color=hud.AMBER)
+
+    def run_due_captures(self) -> None:
+        while self.ui.capture_at_ms and self.now_ms >= self.ui.capture_at_ms[0]:
+            self.ui.capture_at_ms.pop(0)
+            self.save_hand_capture()
+
+    CAPTURE_DIR = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "captures"
+
+    def save_hand_capture(self, folder: Path | None = None) -> Path | None:
+        """Save the hands in view (MediaPipe's output, before custom rules) as a JSON fixture,
+        for tuning gesture rules on real hands."""
+        hands = self.ui.raw_hands
+        if not hands:
+            self.toasts.add("No hands to capture", self.now_ms, color=hud.AMBER)
+            return None
+        folder = folder or self.CAPTURE_DIR
+        c = self.cfg.settings.camera
+        data = {
+            "aspect": c.width / c.height,
+            "hands": [{"handedness": h.handedness, "gesture": h.gesture, "score": round(h.score, 3),
+                       "landmarks": np.round(h.landmarks, 5).tolist()} for h in hands],
+        }
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = f"capture-{time.strftime('%Y%m%d-%H%M%S')}"
+        path, n = folder / f"{stem}.json", 1
+        while path.exists():
+            n += 1
+            path = folder / f"{stem}-{n}.json"
+        path.write_text(json.dumps(data))
+        log.info("Saved hand capture: %s (%d hand%s, labels: %s)", path, len(hands),
+                 "" if len(hands) == 1 else "s", ", ".join(h.gesture for h in hands))
+        self.toasts.add(f"Captured {len(hands)} hand(s)", self.now_ms, color=hud.GREEN)
+        return path
 
     # -- events ----------------------------------------------------------------------
     def dispatch(self, events: list[Event]) -> None:
@@ -231,10 +281,28 @@ class App:
                  " (dry run)" if self.cfg.settings.dry_run else "")
         if b.gesture == "fist" and self.actions.cancel_all("fist"):
             self.toasts.add("Cancelling running action", self.now_ms, color=hud.AMBER)
-        if b.effect is not None:
+        if b.effect == "brb_screen":
             self.effects.spawn(b.effect, b.params, ev.position, b.duration_ms)
-        if b.action is not None:
+            on = self.effects.brb_on()
+            log.info("Be-right-back screen %s", "ON" if on else "OFF")
+            self.toasts.add("BRB screen on: repeat the gesture to come back" if on
+                            else "BRB screen off", self.now_ms, color=hud.AMBER if on else hud.GREEN)
+        elif b.effect is not None:
+            self.effects.spawn(b.effect, b.params, ev.position, b.duration_ms)
+        if b.action == "snapshot":
+            self.ui.snapshot_pending = True  # taken by the frame loop, which owns the frame
+        elif b.action is not None:
             self.actions.run(b)
+
+    def take_snapshot(self, frame: np.ndarray) -> None:
+        """Save what the virtual camera sends (effects, no HUD, true orientation), then flash."""
+        s = self.cfg.settings
+        unmirror = s.camera.mirror and not s.output.vcam_mirror
+        snap = cv2.flip(frame, 1) if unmirror else frame.copy()
+        self.effects.draw_overlays(snap)
+        self.actions.save_snapshot(snap)
+        self.effects.spawn("flash")
+        self.ui.snapshot_pending = False
 
     NOTICE_COLORS = {"info": hud.WHITE, "ok": hud.GREEN, "warn": hud.AMBER, "error": hud.RED}
 
@@ -358,6 +426,8 @@ class App:
                     small = downscale(frame, r.input_width)
                     self.now_ms = int((loop_start - t0) * 1000)
                     hands = recognizer.process(small, self.now_ms)
+                self.ui.raw_hands = hands
+                self.run_due_captures()
                 with timer.stage("classify"):
                     hands = custom.classify(hands, aspect)
                 if self.debug:
@@ -369,6 +439,8 @@ class App:
                 with timer.stage("effects"):
                     self.effects.update(loop_start - last_frame_t)
                     self.effects.draw(frame)
+                if self.ui.snapshot_pending:
+                    self.take_snapshot(frame)
                 last_frame_t = loop_start
                 glitching = self.effects.has(Glitch)
                 if glitching != self.ui.glitching:

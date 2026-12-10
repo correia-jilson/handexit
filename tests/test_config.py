@@ -40,6 +40,7 @@ def test_shipped_config_loads() -> None:
         "victory", "open_palm", "point_up", "thumb_up", "thumb_down", "heart_hands", "fist",
         "love_you", "call_me",
         "ok_sign", "rock_on", "finger_heart", "finger_gun", "pinch", "crossed_fingers",
+        "x_cross", "both_palms", "time_out", "pray", "finger_frame",
     }
     assert set(cfg.settings.app_profiles) == {"zoom", "meet", "teams", "facetime", "whatsapp"}
 
@@ -313,3 +314,37 @@ def test_hold_move_limit_validated() -> None:
     assert parse_settings({"engine": {"hold_move_limit": 0.1}}).engine.hold_move_limit == 0.1
     with pytest.raises(ConfigError, match="engine.hold_move_limit"):
         parse_settings({"engine": {"hold_move_limit": 2}})
+
+
+@pytest.mark.parametrize("gesture,hold,cooldown,effect,action", [
+    ("x_cross", 800, 3000, None, "toggle_mic"),
+    ("both_palms", 800, 5000, None, "raise_hand"),
+    ("time_out", 1000, 3000, "brb_screen", None),
+    ("pray", 600, 3000, "thank_you", None),
+    ("finger_frame", 800, 5000, None, "snapshot"),
+])
+def test_shipped_two_hand_pack(gesture: str, hold: int, cooldown: int, effect: str | None,
+                               action: str | None) -> None:
+    b = load_config().binding_for(gesture)
+    assert b is not None
+    assert (b.hold_ms, b.cooldown_ms, b.effect, b.action) == (hold, cooldown, effect, action)
+
+
+def test_shipped_raise_hand_shortcuts() -> None:
+    p = load_config().settings.app_profiles
+    assert p["meet"].raise_hand == "cmd+ctrl+h"
+    assert p["meet"].toggle_mic == "cmd+d"
+    assert p["facetime"].raise_hand == "" and p["whatsapp"].raise_hand == ""
+
+
+def test_raise_hand_shortcut_validated(settings_data: dict) -> None:
+    data = copy.deepcopy(settings_data)
+    data["app_profiles"]["meet"]["raise_hand"] = "cmd+hyper+h"
+    with pytest.raises(ConfigError, match=r"app_profiles\.meet\.raise_hand"):
+        parse_settings(data)
+
+
+def test_snapshot_dir_setting() -> None:
+    assert load_config().settings.snapshot_dir == "~/Pictures/HandExit"
+    with pytest.raises(ConfigError, match="snapshot_dir"):
+        parse_settings({"snapshot_dir": "  "})

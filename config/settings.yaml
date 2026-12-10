@@ -30,6 +30,7 @@ engine:
   smoothing_window: 8         # frames considered for smoothing
   smoothing_ratio: 0.7        # gesture must appear in ≥ this fraction of the window
   heart_hands_threshold: 0.35 # fingertip distance / hand size
+  hold_move_limit: 0.08       # a hold restarts if the wrist moves > this fraction of the width
 
 # --- Output -------------------------------------------------------------------
 output:
@@ -46,6 +47,8 @@ output:
 # --- Actions ------------------------------------------------------------------
 mute_on_glitch: true
 pause_hotkey: "<ctrl>+<alt>+p"
+# Where the 🖼 finger-frame snapshot saves PNGs (what the virtual camera sends, no HUD).
+snapshot_dir: "~/Pictures/HandExit"
 
 # Meeting shortcuts change between app versions and regions. CHECK THESE before --live.
 # Each entry is either a key shortcut or a menu-bar item to click:
@@ -65,6 +68,7 @@ app_profiles:
     toggle_camera: "cmd+e"
     open_chat: "cmd+ctrl+c"   # some guides say cmd+alt+c: press Shift+? in a call to check
     leave: "cmd+w"            # closes the Meet tab, which leaves the call
+    raise_hand: "cmd+ctrl+h"
   facetime:
     process_name: "FaceTime"
     # FaceTime has no documented mute/end-call shortcuts. Run probe_app.py during a
@@ -73,12 +77,14 @@ app_profiles:
     toggle_camera: ""
     open_chat: ""             # FaceTime has no in-call chat
     leave: ""
+    raise_hand: ""            # FaceTime has no raise-hand
   whatsapp:
     process_name: "WhatsApp"
     toggle_mic: "cmd+shift+m"   # from third-party guides: verify
     toggle_camera: ""
     open_chat: ""             # off on purpose: the open chat may not be the caller's
     leave: "escape"           # ends the call when the call window is in front: verify
+    raise_hand: ""            # WhatsApp has no raise-hand
   zoom:
     process_name: "zoom.us"
     toggle_mic: "cmd+shift+a"
@@ -86,9 +92,11 @@ app_profiles:
     open_chat: "cmd+shift+h"
     leave: "cmd+w"
     leave_confirm: "return"
+    raise_hand: "alt+y"
   teams:
     process_name: "Microsoft Teams"
     toggle_mic: "cmd+shift+m"
     toggle_camera: "cmd+shift+o"
     open_chat: ""             # no reliable shortcut; best effort via UI
     leave: "cmd+shift+h"
+    raise_hand: "cmd+shift+k"

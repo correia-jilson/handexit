@@ -121,6 +121,8 @@ GESTURE_EMOJI_TEXT = {  # OpenCV can't draw emoji; short readable names instead
     "love_you": "LOVE YOU", "call_me": "CALL ME", "heart_hands": "HEART",
     "ok_sign": "OK", "rock_on": "ROCK ON", "finger_heart": "FINGER HEART",
     "finger_gun": "FINGER GUN", "pinch": "PINCH", "crossed_fingers": "FINGERS CROSSED",
+    "x_cross": "X CROSS", "both_palms": "BOTH PALMS", "time_out": "TIME OUT", "pray": "PRAY",
+    "finger_frame": "FRAME",
 }
 
 

@@ -61,13 +61,15 @@ def parse_step(value: str) -> Step | None:
 DEFAULT_PROFILES: dict[str, AppProfile] = {
     "meet": AppProfile(process_name="Google Chrome", url_match="meet.google.com",
                        toggle_mic="cmd+d", toggle_camera="cmd+e", open_chat="cmd+ctrl+c",
-                       leave="cmd+w"),
+                       leave="cmd+w", raise_hand="cmd+ctrl+h"),
     "facetime": AppProfile(process_name="FaceTime"),
     "whatsapp": AppProfile(process_name="WhatsApp", toggle_mic="cmd+shift+m", leave="escape"),
     "zoom": AppProfile(process_name="zoom.us", toggle_mic="cmd+shift+a", toggle_camera="cmd+shift+v",
-                       open_chat="cmd+shift+h", leave="cmd+w", leave_confirm="return"),
+                       open_chat="cmd+shift+h", leave="cmd+w", leave_confirm="return",
+                       raise_hand="alt+y"),
     "teams": AppProfile(process_name="Microsoft Teams", toggle_mic="cmd+shift+m",
-                        toggle_camera="cmd+shift+o", leave="cmd+shift+h"),
+                        toggle_camera="cmd+shift+o", leave="cmd+shift+h",
+                        raise_hand="cmd+shift+k"),
 }
 
 

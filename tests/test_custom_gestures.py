@@ -6,19 +6,36 @@ import pytest
 from handexit.config import CUSTOM_GESTURES, KNOWN_GESTURES
 from handexit.tracking.custom_gestures import (
     ONE_HAND_GESTURES,
+    TWO_HAND_GESTURES,
+    TWO_HAND_RULES,
     CustomGestures,
     RuleThresholds,
     is_call_me,
     is_crossed_fingers,
     is_finger_gun,
     is_finger_heart,
+    is_both_palms,
+    is_finger_frame,
     is_heart_hands,
     is_ok_sign,
+    is_pray,
+    is_time_out,
+    is_x_cross,
     is_pinch,
     is_rock_on,
     one_hand_gesture,
 )
-from handgen import ALL_FINGERS, ONE_HAND_POSES, POSES, load_fixture, make_hand, make_heart, make_pose
+from handgen import (
+    ALL_FINGERS,
+    ONE_HAND_POSES,
+    POSES,
+    TWO_HAND_POSES,
+    load_fixture,
+    make_hand,
+    make_heart,
+    make_pose,
+    make_two,
+)
 
 CALL_ME = ("thumb", "pinky")
 
@@ -332,3 +349,152 @@ def test_sideways_finger_heart_is_never_a_finger_gun(tilt: float, handedness: st
     # Even if the thumb slides off the fingertip far enough to fail the 🫰 rule.
     hand.landmarks[4, :2] = (hand.landmarks[4, :2] + hand.landmarks[6, :2]) / 2
     assert not is_finger_gun(hand)
+
+
+# ================================================================ two-hand gesture pack
+
+TWO = {"pray": is_pray, "heart_hands": is_heart_hands, "x_cross": is_x_cross,
+       "time_out": is_time_out, "finger_frame": is_finger_frame, "both_palms": is_both_palms}
+
+
+def test_every_two_hand_gesture_has_a_rule_and_pose() -> None:
+    assert TWO_HAND_GESTURES == set(TWO) == set(TWO_HAND_POSES)
+    assert TWO_HAND_GESTURES <= CUSTOM_GESTURES
+    assert not TWO_HAND_GESTURES & ONE_HAND_GESTURES
+
+
+@pytest.mark.parametrize("name", TWO_HAND_POSES)
+@pytest.mark.parametrize("tilt", [-12, 0, 12])
+@pytest.mark.parametrize("size", [0.1, 0.15, 0.22])
+def test_two_hand_rule_detects_its_pose(name: str, tilt: float, size: float) -> None:
+    r, l = make_two(name, tilt=tilt, size=size)
+    assert TWO[name](r, l) or TWO[name](l, r)
+
+
+@pytest.mark.parametrize("name", TWO_HAND_POSES)
+@pytest.mark.parametrize("order", ["rl", "lr"])
+def test_confusion_two_hand_poses(name: str, order: str) -> None:
+    """Each two-hand pose labels both hands with its name, and no other two-hand rule fires."""
+    r, l = make_two(name)
+    hands = [r, l] if order == "rl" else [l, r]
+    matches = [n for n, rule in TWO_HAND_RULES.items() if rule(hands[0], hands[1])]
+    assert matches == [name]
+    assert [h.gesture for h in CustomGestures().classify(hands)] == [name, name]
+
+
+@pytest.mark.parametrize("name", TWO_HAND_POSES)
+def test_two_hand_pose_needs_both_hands(name: str) -> None:
+    # Either hand alone never carries the two-hand label (it gets a one-hand one or keeps
+    # MediaPipe's), so a half-made gesture can't trigger it.
+    for hand in make_two(name):
+        assert CustomGestures().classify([hand])[0].gesture != name
+
+
+def test_two_hand_suppresses_one_hand_gestures() -> None:
+    # Each hand of a finger frame on its own is a finger gun (👉 → "pew"); together the
+    # frame wins, so no pew.
+    r, l = make_two("finger_frame")
+    assert {one_hand_gesture(r), one_hand_gesture(l)} & {"finger_gun"}
+    assert {h.gesture for h in CustomGestures().classify([r, l])} == {"finger_frame"}
+
+
+@pytest.mark.parametrize("a,b", [
+    ("open_palm", "fist"), ("victory", "victory"), ("point_up", "point_up"), ("fist", "fist"),
+    ("thumb_up", "open_palm"), ("ok_sign", "rock_on"), ("call_me", "open_palm"),
+    ("finger_gun", "finger_gun"), ("love_you", "love_you"), ("crossed_fingers", "pinch"),
+])
+def test_one_hand_pairs_stay_one_hand(a: str, b: str) -> None:
+    """Two one-hand gestures side by side keep their own labels (no two-hand rule fires)."""
+    left = pose(a, handedness="Left", center=(0.35, 0.6))
+    right = pose(b, handedness="Right", center=(0.65, 0.6))
+    assert [h.gesture for h in CustomGestures().classify([left, right])] == [a, b]
+
+
+def test_open_palm_vs_both_palms() -> None:
+    clf = CustomGestures()
+    # One open palm: pause gesture, untouched.
+    assert clf.classify([pose("open_palm")])[0].gesture == "open_palm"
+    # Two open palms side by side: both_palms.
+    r, l = make_two("both_palms")
+    assert [h.gesture for h in clf.classify([r, l])] == ["both_palms", "both_palms"]
+    # Two open palms at opposite edges of the frame: not "side by side".
+    far = [pose("open_palm", handedness="Left", center=(0.08, 0.6), size=0.1),
+           pose("open_palm", center=(0.92, 0.6), size=0.1)]
+    assert [h.gesture for h in clf.classify(far)] == ["open_palm", "open_palm"]
+    # One palm much higher than the other: not side by side either.
+    stacked = [pose("open_palm", handedness="Left", center=(0.42, 0.35)),
+               pose("open_palm", center=(0.58, 0.85))]
+    assert [h.gesture for h in clf.classify(stacked)] == ["open_palm", "open_palm"]
+
+
+@pytest.mark.parametrize("spread", [0.25, 0.35, 0.45])
+def test_both_palms_shoulder_width_apart(spread: float) -> None:
+    # Palms raised a natural distance apart (a quarter to nearly half the frame width).
+    hands = [pose("open_palm", handedness="Left", center=(0.5 - spread / 2, 0.6), size=0.12),
+             pose("open_palm", center=(0.5 + spread / 2, 0.62), size=0.12)]
+    assert [h.gesture for h in CustomGestures().classify(hands)] == ["both_palms", "both_palms"]
+
+
+def test_pray_vs_heart_and_both_palms() -> None:
+    r, l = make_two("pray")
+    assert is_pray(r, l) and not is_both_palms(r, l)
+    a, b = make_two("heart_hands")
+    assert is_heart_hands(a, b) and not is_pray(a, b)
+    p, q = make_two("both_palms")
+    assert not is_pray(p, q)
+
+
+def test_pray_needs_fingers_up() -> None:
+    r, l = make_two("pray", tilt=90)  # hands pressed together but pointing sideways
+    assert not is_pray(r, l)
+
+
+def test_finger_guns_pointing_at_each_other_are_not_an_x() -> None:
+    a = pose("finger_gun", handedness="Left", center=(0.4, 0.6))
+    b = pose("finger_gun", center=(0.6, 0.6))
+    assert not is_x_cross(a, b)
+
+
+def test_x_cross_needs_crossing_mid_finger() -> None:
+    r, l = make_two("x_cross")
+    assert is_x_cross(r, l)
+    # Pull the hands apart so the fingers no longer cross.
+    l.landmarks[:, 0] -= 0.15
+    assert not is_x_cross(r, l)
+
+
+def test_time_out_needs_touch_from_below() -> None:
+    r, l = make_two("time_out")
+    assert is_time_out(r, l) and is_time_out(l, r)
+    l2 = l.landmarks.copy()
+    l.landmarks[:, 1] += 0.15  # drop the stem away from the bar
+    assert not is_time_out(r, l)
+    l.landmarks[:] = l2
+    l.landmarks[:, 0] += 0.12  # slide the stem past the end of the bar
+    assert not is_time_out(r, l)
+
+
+def test_finger_frame_needs_opposite_corners() -> None:
+    r, l = make_two("finger_frame")
+    assert is_finger_frame(r, l)
+    # Both hands at the same corner orientation (two parallel Ls): no rectangle.
+    same = make_pose("finger_gun", center=(0.35, 0.6)), make_pose("finger_gun", center=(0.65, 0.6))
+    assert not is_finger_frame(*same)
+
+
+@pytest.mark.parametrize("name", TWO_HAND_POSES)
+def test_two_hand_rules_ignore_tiny_hands(name: str) -> None:
+    r, l = make_two(name, size=0.01)
+    assert not TWO[name](r, l) and not TWO[name](l, r)
+
+
+@pytest.mark.parametrize("wrist_gap", [0.0, 0.3, 0.6])
+def test_pray_with_imperfect_overlap_is_not_heart(wrist_gap: float) -> None:
+    # Real palms-together hands: index and thumb tips touch (like a heart) but the palms
+    # overlap, and the wrists don't line up exactly.
+    r, l = make_two("pray")
+    l.landmarks[:, 0] -= wrist_gap * 0.15 / (16 / 9) / 2
+    r.landmarks[:, 0] += wrist_gap * 0.15 / (16 / 9) / 2
+    out = CustomGestures().classify([r, l])
+    assert [h.gesture for h in out] == ["pray", "pray"]
+    assert not is_heart_hands(r, l)

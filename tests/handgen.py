@@ -192,3 +192,85 @@ def make_pose(name: str, *, handedness: str = "Right", gesture: str | None = Non
     lms = place(units, mirror_x=mirror, angle_deg=angle, **kw)  # type: ignore[arg-type]
     return HandFrame(handedness=handedness, landmarks=lms,  # type: ignore[arg-type]
                      gesture=gesture if gesture is not None else label, score=0.9)
+
+
+# --------------------------------------------------------------------------- two-hand poses
+
+
+def _hand(units: np.ndarray, handedness: str, label: str, **place_kw: object) -> HandFrame:
+    lms = place(units, **place_kw)  # type: ignore[arg-type]
+    return HandFrame(handedness=handedness, landmarks=lms, gesture=label, score=0.9)  # type: ignore[arg-type]
+
+
+def _shift_to(hand: HandFrame, landmark: int, target: tuple[float, float]) -> HandFrame:
+    """Translate ``hand`` so ``landmark`` lands on normalized ``target``."""
+    lms = hand.landmarks.copy()
+    lms[:, :2] += np.asarray(target, np.float32) - lms[landmark, :2]
+    return HandFrame(hand.handedness, lms, hand.gesture, hand.score)
+
+
+def make_two(name: str, *, center: tuple[float, float] = (0.5, 0.6), size: float = 0.15,
+             aspect: float = 16 / 9, tilt: float = 0.0) -> tuple[HandFrame, HandFrame]:
+    """(right, left) hands forming two-hand gesture ``name`` around ``center``.
+
+    ``tilt`` rolls the whole pose (degrees, clockwise) around ``center``. Hands carry the
+    one-hand label MediaPipe would plausibly give each of them on its own.
+    """
+    cx, cy = center
+    kw = {"size": size, "aspect": aspect}
+    dx = size / aspect  # one hand size, in normalized x units
+    if name == "heart_hands":
+        a, b = make_heart(center=center, size=size, aspect=aspect)
+        r, l = a, b
+    elif name == "both_palms":
+        open_ = hand_units(frozenset(ALL_FINGERS))
+        r = _hand(open_, "Right", "open_palm", center=(cx + 1.3 * dx, cy), **kw)
+        l = _hand(open_, "Left", "open_palm", center=(cx - 1.3 * dx, cy), mirror_x=True, **kw)
+    elif name == "pray":
+        # Palms pressed together, seen side-on: each hand is squashed to a narrow strip.
+        flat = hand_units(frozenset(ALL_FINGERS))
+        flat[:, 0] *= 0.25
+        r = _hand(flat, "Right", "open_palm", center=(cx + 0.08 * dx, cy), **kw)
+        l = _hand(flat, "Left", "open_palm", center=(cx - 0.08 * dx, cy), mirror_x=True, **kw)
+    elif name == "x_cross":
+        point = hand_units(frozenset({"index"}))
+        # Index fingers lean in at 45° and cross about halfway along.
+        r = _hand(point, "Right", "point_up", center=(cx + 1.2 * dx, cy), angle_deg=-45, **kw)
+        l = _hand(point, "Left", "point_up", center=(cx - 1.2 * dx, cy), angle_deg=45,
+                  mirror_x=True, **kw)
+    elif name == "time_out":
+        flat = hand_units(frozenset(ALL_FINGERS))
+        # Bar: right hand level, fingers pointing left, its wrist right of centre.
+        r = _hand(flat, "Right", "open_palm", center=(cx + 1.0 * dx, cy - 0.9 * size),
+                  angle_deg=-90, **kw)
+        # Stem: left hand upright, fingertips just under the middle of the bar.
+        l = _hand(flat, "Left", "open_palm", center=(cx, cy + 1.5 * size), mirror_x=True, **kw)
+        bar = r.landmarks[[0, 12], :2].mean(axis=0)
+        tips = l.landmarks[[8, 12], :2].mean(axis=0)
+        l = _shift_to(l, 0, tuple(l.landmarks[0, :2] + (bar - tips) + (0, 0.25 * size)))
+    elif name == "finger_frame":
+        ell = hand_units(frozenset({"thumb", "index"}))
+        # Right hand at the top-right corner: index points left, thumb points down.
+        r = _hand(ell, "Right", "none", center=(cx + 1.8 * dx, cy - 0.8 * size), angle_deg=-90, **kw)
+        # Left hand at the bottom-left corner: index points right, thumb points up.
+        l = _hand(ell, "Left", "none", center=(cx - 1.8 * dx, cy + 0.8 * size), angle_deg=90, **kw)
+    else:
+        raise KeyError(name)
+    if tilt:
+        r, l = (_rotate_about(h, center, tilt, aspect) for h in (r, l))
+    return r, l
+
+
+def _rotate_about(hand: HandFrame, center: tuple[float, float], deg: float, aspect: float) -> HandFrame:
+    a = np.deg2rad(deg)
+    rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    xy = hand.landmarks[:, :2].astype(np.float64) - center
+    xy[:, 0] *= aspect
+    xy = xy @ rot.T
+    xy[:, 0] /= aspect
+    lms = hand.landmarks.copy()
+    lms[:, :2] = xy + center
+    return HandFrame(hand.handedness, lms, hand.gesture, hand.score)
+
+
+TWO_HAND_POSES = ("heart_hands", "both_palms", "pray", "x_cross", "time_out", "finger_frame")
