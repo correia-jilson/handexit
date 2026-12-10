@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ import yaml
 
 from handexit.config import (
     DEFAULT_CONFIG_DIR,
+    Binding,
     ConfigError,
     load_config,
     parse_bindings,
@@ -35,20 +37,67 @@ def test_shipped_config_loads() -> None:
     assert cfg.settings.output.hud_in_vcam is False
     assert cfg.settings.camera.width == 1280 and cfg.settings.camera.fps == 30
     assert {b.gesture for b in cfg.bindings} == {
-        "victory", "open_palm", "point_up", "thumb_up", "heart_hands", "fist", "love_you", "call_me",
+        "victory", "open_palm", "point_up", "thumb_up", "thumb_down", "heart_hands", "fist",
+        "love_you", "call_me",
+        "ok_sign", "rock_on", "finger_heart", "finger_gun", "pinch", "crossed_fingers",
     }
     assert set(cfg.settings.app_profiles) == {"zoom", "meet", "teams", "facetime", "whatsapp"}
 
 
 def test_shipped_bindings_values() -> None:
     cfg = load_config()
-    exit_b = cfg.binding_for("open_palm")
-    assert exit_b is not None and exit_b.destructive
-    assert exit_b.hold_ms == 2000 and exit_b.confirm_ms == 3000
+    def b(gesture: str) -> Binding:
+        found = cfg.binding_for(gesture)
+        assert found is not None, gesture
+        return found
+
+    exit_b = b("call_me")
+    assert exit_b.destructive and exit_b.action == "emergency_exit"
+    assert (exit_b.hold_ms, exit_b.confirm_ms, exit_b.cooldown_ms) == (2000, 3000, 30000)
     assert "urgent" in exit_b.params["message"]
-    glitch = cfg.binding_for("victory")
-    assert glitch is not None and glitch.effect == "glitch" and glitch.duration_ms == 8000
-    assert cfg.binding_for("thumb_down") is None
+    pause = b("open_palm")
+    assert (pause.action, pause.hold_ms, pause.cooldown_ms) == ("toggle_pause", 1000, 1500)
+    glitch = b("victory")
+    assert glitch.effect == "glitch" and glitch.action == "fake_bad_connection"
+    assert (glitch.hold_ms, glitch.cooldown_ms, glitch.duration_ms) == (1500, 10000, 8000)
+    assert (b("point_up").params["sound"], b("point_up").hold_ms, b("point_up").cooldown_ms) == \
+        ("doorbell", 1000, 8000)
+    assert (b("thumb_up").params["emoji"], b("thumb_up").hold_ms, b("thumb_up").cooldown_ms) == \
+        ("👍", 400, 2000)
+    assert (b("thumb_down").params["emoji"], b("thumb_down").hold_ms, b("thumb_down").cooldown_ms) == \
+        ("👎", 500, 2000)
+    assert (b("fist").params["kind"], b("fist").hold_ms, b("fist").cooldown_ms) == ("confetti", 800, 4000)
+    assert (b("love_you").params["kind"], b("love_you").hold_ms) == ("fireworks", 600)
+    assert (b("heart_hands").params["kind"], b("heart_hands").hold_ms) == ("hearts", 500)
+
+
+@pytest.mark.parametrize("gesture,hold,cooldown,effect,action", [
+    ("ok_sign", 500, 2000, "checkmark", None),
+    ("rock_on", 600, 3000, "flames", None),
+    ("finger_heart", 500, 2000, "particles", None),
+    ("finger_gun", 400, 1500, "emoji_burst", "play_sound"),
+    ("pinch", 700, 5000, "face_zoom", None),
+    ("crossed_fingers", 600, 3000, "emoji_burst", None),
+])
+def test_shipped_gesture_pack(gesture: str, hold: int, cooldown: int, effect: str,
+                              action: str | None) -> None:
+    b = load_config().binding_for(gesture)
+    assert b is not None
+    assert (b.hold_ms, b.cooldown_ms, b.effect, b.action, b.confirm_ms) == \
+        (hold, cooldown, effect, action, 0)
+
+
+def test_shipped_gesture_pack_params() -> None:
+    cfg = load_config()
+    gun = cfg.binding_for("finger_gun")
+    assert gun is not None and gun.params == {"emoji": "💥", "count": 8, "sound": "pew",
+                                              "anchor": "index_tip"}
+    fh = cfg.binding_for("finger_heart")
+    assert fh is not None and fh.params["kind"] == "mini_hearts"
+    cf = cfg.binding_for("crossed_fingers")
+    assert cf is not None and cf.params["emoji"] == "🍀" and cf.params["sparkle"] is True
+    pinch = cfg.binding_for("pinch")
+    assert pinch is not None and pinch.duration_ms == 3000 and pinch.params["zoom"] == 1.6
 
 
 def test_zoom_profile_shortcuts() -> None:
@@ -128,7 +177,7 @@ def _bad_binding(gestures_data: dict, index: int, **changes) -> dict:
         (1, {"hold_ms": 0}, r"bindings\[1\]\.hold_ms"),          # destructive without hold
         (3, {"params": {"count": 12}}, r"bindings\[3\]\.params\.emoji"),
         (3, {"params": {"emoji": "x", "count": 500}}, r"bindings\[3\]\.params\.count"),
-        (4, {"params": {"kind": "snow"}}, r"bindings\[4\]\.params\.kind"),
+        (5, {"params": {"kind": "snow"}}, r"bindings\[5\]\.params\.kind"),
         (2, {"params": {}}, r"bindings\[2\]\.params\.sound"),
     ],
 )
@@ -139,8 +188,8 @@ def test_bad_bindings_name_the_key(gestures_data: dict, index: int, changes: dic
 
 def test_binding_needs_effect_or_action(gestures_data: dict) -> None:
     data = copy.deepcopy(gestures_data)
-    del data["bindings"][7]["action"]
-    with pytest.raises(ConfigError, match=r"bindings\[7\]: needs an 'effect' and/or an 'action'"):
+    del data["bindings"][8]["action"]
+    with pytest.raises(ConfigError, match=r"bindings\[8\]: needs an 'effect' and/or an 'action'"):
         parse_bindings(data)
 
 
@@ -242,3 +291,25 @@ def test_bad_profile_values_rejected(settings_data: dict, value: str) -> None:
 @pytest.mark.parametrize("app", ["meet", "facetime", "whatsapp", "zoom", "teams"])
 def test_cli_accepts_all_apps(app: str) -> None:
     assert build_parser().parse_args(["--app", app]).app == app
+
+
+@pytest.mark.parametrize("item,needle", [
+    ({"gesture": "thumb_up", "hold_ms": 1, "cooldown_ms": 1, "effect": "emoji_burst",
+      "params": {"emoji": "x", "anchor": "elbow"}}, "bindings[0].params.anchor"),
+    ({"gesture": "thumb_up", "hold_ms": 1, "cooldown_ms": 1, "effect": "emoji_burst",
+      "params": {"emoji": "x", "sparkle": "yes"}}, "bindings[0].params.sparkle"),
+    ({"gesture": "pinch", "hold_ms": 1, "cooldown_ms": 1, "effect": "face_zoom",
+      "params": {"zoom": 9}}, "bindings[0].params.zoom"),
+    ({"gesture": "pinch", "hold_ms": 1, "cooldown_ms": 1, "effect": "warp"}, "bindings[0].effect"),
+    ({"gesture": "finger_heart", "hold_ms": 1, "cooldown_ms": 1, "effect": "particles",
+      "params": {"kind": "snow"}}, "bindings[0].params.kind"),
+])
+def test_gesture_pack_param_errors(item: dict, needle: str) -> None:
+    with pytest.raises(ConfigError, match=re.escape(needle)):
+        parse_bindings({"bindings": [item]})
+
+
+def test_hold_move_limit_validated() -> None:
+    assert parse_settings({"engine": {"hold_move_limit": 0.1}}).engine.hold_move_limit == 0.1
+    with pytest.raises(ConfigError, match="engine.hold_move_limit"):
+        parse_settings({"engine": {"hold_move_limit": 2}})

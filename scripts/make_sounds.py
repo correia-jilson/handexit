@@ -3,6 +3,7 @@
 
 - doorbell.wav:   two-tone "ding-dong" chime with bell-like harmonics and decay
 - phone_ring.wav: classic phone ring (440 + 480 Hz warbling), two rings
+- pew.wav:        laser "pew" (fast downward pitch sweep)
 
 Usage: python scripts/make_sounds.py [--force]
 """
@@ -52,6 +53,16 @@ def phone_ring() -> np.ndarray:
     return np.concatenate([ring(1.4), gap, ring(1.4), np.zeros(int(RATE * 0.2))])
 
 
+def pew() -> np.ndarray:
+    dur = 0.28
+    t = np.arange(int(RATE * dur)) / RATE
+    freq = 300 + 1500 * np.exp(-t / 0.06)        # 1800 Hz → 300 Hz
+    phase = 2 * np.pi * np.cumsum(freq) / RATE
+    tone = np.sin(phase) + 0.3 * np.sign(np.sin(phase))  # a little square-wave bite
+    env = np.minimum(1.0, t / 0.004) * np.exp(-t / 0.09)
+    return np.concatenate([tone * env, np.zeros(int(RATE * 0.05))])
+
+
 def write_wav(path: Path, samples: np.ndarray, peak: float = 0.8) -> None:
     samples = samples / max(1e-9, float(np.max(np.abs(samples)))) * peak
     data = (samples * 32767).astype("<i2")
@@ -63,7 +74,7 @@ def write_wav(path: Path, samples: np.ndarray, peak: float = 0.8) -> None:
         w.writeframes(data.tobytes())
 
 
-SOUNDS = {"doorbell": doorbell, "phone_ring": phone_ring}
+SOUNDS = {"doorbell": doorbell, "phone_ring": phone_ring, "pew": pew}
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -130,3 +130,65 @@ def load_fixture(name: str) -> list[HandFrame]:
         )
         for h in data["hands"]
     ]
+
+
+# --------------------------------------------------------------------------- named poses
+
+def _custom_units(points: dict[int, tuple[float, float]], extended: set[str]) -> np.ndarray:
+    """Start from ``extended`` fingers, then move individual landmarks (hand units)."""
+    pts = hand_units(frozenset(extended))
+    for i, (x, y) in points.items():
+        pts[i, :2] = (x, y)
+    return pts
+
+
+# Thumb bent so its tip sits at the index tip (ring 👌) or across the index DIP (🫰).
+_OK = {1: (-0.35, -0.25), 2: (-0.55, -0.5), 3: (-0.65, -0.85), 4: (-0.6, -1.22),
+       6: (-0.35, -1.35), 7: (-0.5, -1.45), 8: (-0.58, -1.3)}
+_FINGER_HEART = {2: (-0.55, -0.5), 3: (-0.6, -1.0), 4: (-0.45, -1.55),
+                 6: (-0.3, -1.35), 7: (-0.38, -1.6), 8: (-0.48, -1.72)}
+_PINCH = {2: (-0.55, -0.5), 3: (-0.4, -1.0), 4: (-0.15, -1.4),
+          6: (-0.28, -1.3), 7: (-0.2, -1.45), 8: (-0.12, -1.5),
+          10: (0.0, -1.4), 11: (-0.01, -1.55), 12: (-0.02, -1.6),
+          14: (0.2, -1.3), 15: (0.12, -1.45), 16: (0.06, -1.52),
+          18: (0.35, -1.15), 19: (0.22, -1.35), 20: (0.1, -1.42)}
+# Index leans over the middle finger so their order across the palm flips at the tips.
+_CROSSED = {6: (-0.17, -1.38), 7: (-0.08, -1.65), 8: (0.03, -1.88),
+            10: (-0.03, -1.45), 11: (-0.06, -1.75), 12: (-0.08, -2.0)}
+
+# name → (hand units, MediaPipe label it would plausibly get, extra place() kwargs)
+POSES: dict[str, tuple[np.ndarray, str, dict[str, object]]] = {
+    # built-in gestures
+    "open_palm": (hand_units(frozenset(ALL_FINGERS)), "open_palm", {}),
+    "fist": (hand_units(frozenset()), "fist", {}),
+    "point_up": (hand_units(frozenset({"index"})), "point_up", {}),
+    "thumb_up": (hand_units(frozenset({"thumb"})), "thumb_up", {"angle_deg": 50}),
+    "thumb_down": (hand_units(frozenset({"thumb"})), "thumb_down", {"angle_deg": -130}),
+    "victory": (hand_units(frozenset({"index", "middle"})), "victory", {}),
+    "love_you": (hand_units(frozenset({"thumb", "index", "pinky"})), "love_you", {}),
+    # custom one-hand gestures (MediaPipe labels are guesses: the rules must override)
+    "call_me": (hand_units(frozenset({"thumb", "pinky"})), "none", {}),
+    "ok_sign": (_custom_units(_OK, {"middle", "ring", "pinky"}), "open_palm", {}),
+    "rock_on": (hand_units(frozenset({"index", "pinky"})), "love_you", {}),
+    "finger_heart": (_custom_units(_FINGER_HEART, set()), "none", {}),
+    # Mirrored + rotated a quarter turn: index points sideways, thumb points up.
+    "finger_gun": (hand_units(frozenset({"thumb", "index"})), "point_up",
+                   {"angle_deg": -90, "mirror_x": True}),
+    "pinch": (_custom_units(_PINCH, set()), "none", {}),
+    "crossed_fingers": (_custom_units(_CROSSED, {"index", "middle"}), "victory", {}),
+}
+ONE_HAND_POSES = tuple(POSES)
+
+
+def make_pose(name: str, *, handedness: str = "Right", gesture: str | None = None,
+              **place_kw: object) -> HandFrame:
+    """A hand showing pose ``name``, labelled as MediaPipe plausibly would."""
+    units, label, extra = POSES[name]
+    kw = {**extra, **place_kw}
+    mirror = bool(kw.pop("mirror_x", False)) != (handedness == "Left")
+    angle = float(kw.pop("angle_deg", 0.0))  # type: ignore[arg-type]
+    if handedness == "Left":
+        angle = -angle  # mirror image of the same pose
+    lms = place(units, mirror_x=mirror, angle_deg=angle, **kw)  # type: ignore[arg-type]
+    return HandFrame(handedness=handedness, landmarks=lms,  # type: ignore[arg-type]
+                     gesture=gesture if gesture is not None else label, score=0.9)

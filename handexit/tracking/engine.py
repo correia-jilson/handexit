@@ -19,6 +19,9 @@ Per binding:
   so it doesn't also fire its own binding.
 - **Pause:** bindings whose action is ``toggle_pause`` keep working while paused; all
   others are idle. :meth:`GestureEngine.toggle_pause` does the same from a key/hotkey.
+  The pause gesture is whichever binding has that action; nothing is hard-coded.
+- **Still hands:** a hold restarts if the wrist moves more than ``move_limit`` (a
+  fraction of the frame width) from where the hold began, so waving can't trigger it.
 """
 
 from __future__ import annotations
@@ -29,8 +32,10 @@ from collections import Counter, deque
 from dataclasses import dataclass
 from typing import Iterable, Union
 
+import numpy as np
+
 from handexit.config import Binding
-from handexit.tracking.types import WRIST, HandFrame
+from handexit.tracking.types import ANCHOR_LANDMARKS, WRIST, HandFrame
 
 Point = tuple[float, float]  # normalized (x, y)
 
@@ -84,6 +89,7 @@ class CancelReason(str, enum.Enum):
     HANDS_LEFT = "hands_left"  # all hands out of frame during a countdown
     PAUSED = "paused"          # engine paused mid-hold or mid-countdown
     PREEMPTED = "preempted"    # another binding's countdown started
+    MOVED = "moved"            # hand moved too far during the hold (restarts it)
 
 
 @dataclass(frozen=True)
@@ -187,6 +193,7 @@ class _Track:
     start_ms: int = 0
     progress: float = 0.0
     last_trigger_ms: int | None = None
+    anchor: Point | None = None  # wrist position when the hold started
 
     def cooling(self, now_ms: int) -> bool:
         return (self.last_trigger_ms is not None
@@ -204,20 +211,36 @@ def hand_positions(hands: list[HandFrame]) -> dict[str, Point]:
             for g, pts in acc.items()}
 
 
+def hand_landmarks(hands: list[HandFrame]) -> dict[str, np.ndarray]:
+    """Gesture → mean (21, 2) landmark xy over the hands showing it."""
+    acc: dict[str, list[np.ndarray]] = {}
+    for h in hands:
+        if h.gesture != "none":
+            acc.setdefault(h.gesture, []).append(h.landmarks[:, :2])
+    return {g: np.mean(lms, axis=0) for g, lms in acc.items()}
+
+
 class GestureEngine:
-    def __init__(self, bindings: list[Binding], window: int = 8, ratio: float = 0.7) -> None:
+    def __init__(self, bindings: list[Binding], window: int = 8, ratio: float = 0.7,
+                 move_limit: float = 0.08, aspect: float = 16 / 9) -> None:
         self.tracks: dict[str, _Track] = {b.gesture: _Track(b) for b in bindings}
         self.smoother = PresenceSmoother(window, ratio)
         self.paused = False
+        self.move_limit = move_limit  # fraction of frame width; ≤ 0 disables
+        self.aspect = aspect
         self._countdown: _Track | None = None
         self._cd_elapsed = 0
         self._positions: dict[str, Point] = {}
+        self._current: dict[str, Point] = {}
+        self._landmarks: dict[str, np.ndarray] = {}
 
     # ------------------------------------------------------------------ public API
 
     def update(self, hands: list[HandFrame], now_ms: int) -> list[Event]:
         current = hand_positions(hands)
+        self._current = current
         self._positions.update(current)
+        self._landmarks.update(hand_landmarks(hands))
         self.smoother.push(current.keys(), bool(hands))
 
         events: list[Event] = []
@@ -283,6 +306,7 @@ class GestureEngine:
             track.phase = Phase.HOLDING
             track.start_ms = now_ms
             track.progress = 0.0
+            track.anchor = self._current.get(b.gesture)
             events.append(GestureStarted(b.gesture, now_ms))
 
         # HOLDING
@@ -291,6 +315,11 @@ class GestureEngine:
             track.progress = 0.0
             events.append(Cancelled(b.gesture, CancelReason.RELEASED))
             return
+        if self._moved_too_far(track):
+            events.append(Cancelled(b.gesture, CancelReason.MOVED))
+            track.start_ms = now_ms
+            track.anchor = self._current.get(b.gesture)
+            events.append(GestureStarted(b.gesture, now_ms))
         elapsed = now_ms - track.start_ms
         track.progress = 1.0 if b.hold_ms <= 0 else min(1.0, elapsed / b.hold_ms)
         if track.progress < 1.0:
@@ -308,6 +337,30 @@ class GestureEngine:
             events.append(CountdownProgress(b.gesture, b.confirm_ms, b.confirm_ms))
         else:
             self._trigger(track, now_ms, events)
+
+    def _moved_too_far(self, track: _Track) -> bool:
+        """Has the wrist moved more than ``move_limit`` frame widths since the hold began?"""
+        if self.move_limit <= 0:
+            return False
+        pos = self._current.get(track.binding.gesture)
+        if pos is None:
+            return False  # not seen this frame (smoothing keeps it present): no evidence
+        if track.anchor is None:
+            track.anchor = pos
+            return False
+        dx = pos[0] - track.anchor[0]
+        dy = (pos[1] - track.anchor[1]) / self.aspect  # height units → width units
+        return math.hypot(dx, dy) > self.move_limit
+
+    def effect_position(self, binding: Binding) -> Point | None:
+        """Where to spawn ``binding``'s effect: its ``params.anchor`` landmark(s), else the wrist."""
+        anchor = binding.params.get("anchor", "wrist")
+        lms = self._landmarks.get(binding.gesture)
+        idx = ANCHOR_LANDMARKS.get(str(anchor))
+        if lms is None or idx is None or anchor == "wrist":
+            return self._positions.get(binding.gesture)
+        x, y = lms[list(idx)].mean(axis=0)
+        return float(x), float(y)
 
     def _update_countdown(self, now_ms: int, events: list[Event]) -> None:
         track = self._countdown
@@ -353,7 +406,7 @@ class GestureEngine:
         track.phase = Phase.LATCHED
         track.progress = 0.0
         track.last_trigger_ms = now_ms
-        events.append(Triggered(b, self._positions.get(b.gesture), now_ms))
+        events.append(Triggered(b, self.effect_position(b), now_ms))
         if b.action == PAUSE_ACTION:
             self._set_paused(not self.paused, "gesture", events)
 

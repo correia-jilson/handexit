@@ -1,15 +1,25 @@
 # Gesture → effect/action bindings.
 #
 # Per binding:
-#   gesture      required. Built-in: fist, open_palm, point_up, thumb_down, thumb_up,
-#                victory, love_you. Custom: call_me, heart_hands.
+#   gesture      required. Built-in (MediaPipe): fist, open_palm, point_up, thumb_down,
+#                thumb_up, victory, love_you. Custom one-hand: call_me, ok_sign, rock_on,
+#                finger_heart, finger_gun, pinch, crossed_fingers. Two-hand: heart_hands.
 #   hold_ms      how long the gesture must be held before it triggers.
 #   cooldown_ms  minimum time before the same binding can trigger again.
 #   confirm_ms   optional 3-2-1 countdown after the hold (required for destructive actions).
-#   effect       optional: emoji_burst | particles | glitch
+#   effect       optional: emoji_burst | particles | glitch | checkmark | flames | face_zoom
 #   action       optional: fake_bad_connection | emergency_exit | play_sound | toggle_pause
-#   duration_ms  optional: how long a timed effect (glitch) lasts.
-#   params       optional: extra settings for the effect/action.
+#   duration_ms  optional: how long a timed effect (glitch, face_zoom) lasts.
+#   params       optional: extra settings for the effect/action, e.g.
+#                  emoji_burst: emoji, count (1–50), sparkle (true/false)
+#                  particles:   kind (confetti | hearts | fireworks | mini_hearts)
+#                  face_zoom:   zoom (1–4, default 1.6)
+#                  play_sound:  sound (a file name in assets/sounds, no extension)
+#                  anchor:      where the effect spawns: wrist (default) | index_tip |
+#                               thumb_tip | palm | fingertips
+#
+# While you hold a gesture, keep your hand still: moving the wrist more than
+# engine.hold_move_limit (8% of the frame width) restarts the hold.
 
 bindings:
   - gesture: victory          # ✌️
@@ -39,6 +49,12 @@ bindings:
     effect: emoji_burst
     params: { emoji: "👍", count: 12 }
 
+  - gesture: thumb_down       # 👎
+    hold_ms: 500
+    cooldown_ms: 2000
+    effect: emoji_burst
+    params: { emoji: "👎", count: 12 }
+
   - gesture: heart_hands      # ❤️ (two hands)
     hold_ms: 500
     cooldown_ms: 3000
@@ -61,3 +77,41 @@ bindings:
     hold_ms: 1000
     cooldown_ms: 1500
     action: toggle_pause
+
+  # ------------------------------------------------------------ one-hand gesture pack
+
+  - gesture: ok_sign          # 👌
+    hold_ms: 500
+    cooldown_ms: 2000
+    effect: checkmark         # big glowing ✅ pops in and fades
+
+  - gesture: rock_on          # 🤘
+    hold_ms: 600
+    cooldown_ms: 3000
+    effect: flames            # 🔥 rising along the bottom edge
+
+  - gesture: finger_heart     # 🫰
+    hold_ms: 500
+    cooldown_ms: 2000
+    effect: particles
+    params: { kind: mini_hearts, anchor: fingertips }
+
+  - gesture: finger_gun       # 👉
+    hold_ms: 400
+    cooldown_ms: 1500
+    effect: emoji_burst
+    action: play_sound
+    params: { emoji: "💥", count: 8, sound: pew, anchor: index_tip }
+
+  - gesture: pinch            # 🤌
+    hold_ms: 700
+    cooldown_ms: 5000
+    effect: face_zoom         # 1.6x zoom on your face for 3 s, then eases back
+    duration_ms: 3000
+    params: { zoom: 1.6 }
+
+  - gesture: crossed_fingers  # 🤞
+    hold_ms: 600
+    cooldown_ms: 3000
+    effect: emoji_burst
+    params: { emoji: "🍀", count: 10, sparkle: true }

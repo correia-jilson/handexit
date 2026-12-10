@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 
 import pytest
@@ -422,10 +423,140 @@ def test_default_bindings_end_to_end() -> None:
     cfg = load_config()
     s = cfg.settings.engine
     sim = Sim(cfg.bindings, s.smoothing_window, s.smoothing_ratio)
-    sim.run("open_palm", 2400)
+    sim.run("call_me", 2400)
     assert sim.engine.state().countdown is not None
     sim.run("fist", 600)
     assert not of(sim.events, Triggered)
     sim.run("none", 500)
     sim.run("victory", 2000)
     assert [e.binding.effect for e in of(sim.events, Triggered)] == ["glitch"]
+
+
+# ------------------------------------------------------------------ still-hand holds
+
+
+def _at(gesture: str, x: float, y: float = 0.6) -> list[HandFrame]:
+    return [make_hand(gesture=gesture, center=(x, y))]
+
+
+def test_hold_restarts_when_hand_moves() -> None:
+    eng = GestureEngine([THUMB], move_limit=0.08)
+    events: list[Event] = []
+    t = 0
+    # Hold for 300 ms (of 400), then slide 15% of the width: the hold starts over.
+    for _ in range(9):
+        events += eng.update(_at("thumb_up", 0.30), t)
+        t += FRAME_MS
+    events += eng.update(_at("thumb_up", 0.45), t)
+    t += FRAME_MS
+    moved = [e for e in of(events, Cancelled) if e.reason is CancelReason.MOVED]
+    assert len(moved) == 1
+    assert len(of(events, GestureStarted)) == 2
+    assert eng.state().holds[0].progress < 0.1
+    # Staying still at the new spot completes a full hold from there.
+    for _ in range(14):
+        events += eng.update(_at("thumb_up", 0.45), t)
+        t += FRAME_MS
+    assert len(of(events, Triggered)) == 1
+
+
+def test_waving_never_triggers_a_hold() -> None:
+    eng = GestureEngine([B("open_palm", 1000, 1500, action="toggle_pause")], move_limit=0.08)
+    events: list[Event] = []
+    for i in range(150):  # 5 s of waving ±12% of the width at ~1.5 Hz
+        x = 0.5 + 0.12 * math.sin(i * FRAME_MS / 1000 * 2 * math.pi * 1.5)
+        events += eng.update(_at("open_palm", x), i * FRAME_MS)
+    assert not of(events, Triggered) and not eng.paused
+    assert of(events, Cancelled)
+
+
+def test_small_jitter_does_not_restart_hold() -> None:
+    eng = GestureEngine([THUMB], move_limit=0.08)
+    rng = random.Random(3)
+    events: list[Event] = []
+    for i in range(20):
+        events += eng.update(_at("thumb_up", 0.5 + rng.uniform(-0.03, 0.03),
+                                 0.6 + rng.uniform(-0.03, 0.03)), i * FRAME_MS)
+    assert not of(events, Cancelled)
+    assert len(of(events, Triggered)) == 1
+
+
+def test_vertical_motion_uses_width_units() -> None:
+    # 8% of the width is 14% of the height on 16:9; 10% of the height is within limits.
+    eng = GestureEngine([B("thumb_up", 5000)], move_limit=0.08, aspect=16 / 9)
+    events: list[Event] = []
+    for i in range(8):  # past the smoothing window, so the hold has started at y=0.5
+        events += eng.update(_at("thumb_up", 0.5, 0.5), i * FRAME_MS)
+    assert eng.state().holds
+    events += eng.update(_at("thumb_up", 0.5, 0.6), 8 * FRAME_MS)
+    assert not [e for e in of(events, Cancelled) if e.reason is CancelReason.MOVED]
+    events = eng.update(_at("thumb_up", 0.5, 0.8), 9 * FRAME_MS)
+    assert [e for e in of(events, Cancelled) if e.reason is CancelReason.MOVED]
+
+
+def test_move_limit_zero_disables() -> None:
+    eng = GestureEngine([THUMB], move_limit=0)
+    events: list[Event] = []
+    for i in range(20):
+        events += eng.update(_at("thumb_up", 0.1 + 0.04 * i), i * FRAME_MS)
+    assert len(of(events, Triggered)) == 1
+
+
+def test_flicker_frame_keeps_anchor() -> None:
+    # A frame where the gesture isn't seen (smoothing keeps it present) doesn't reset.
+    eng = GestureEngine([THUMB], move_limit=0.08)
+    events: list[Event] = []
+    for i in range(20):
+        hands = _at("none" if i == 5 else "thumb_up", 0.5)
+        events += eng.update(hands, i * FRAME_MS)
+    assert not of(events, Cancelled) and len(of(events, Triggered)) == 1
+
+
+# ------------------------------------------------------------------ effect anchors
+
+
+def test_triggered_position_uses_anchor() -> None:
+    gun = B("finger_gun", 100, 1000, effect="emoji_burst",
+            params={"emoji": "💥", "anchor": "index_tip"})
+    eng = GestureEngine([gun, THUMB])
+    hand = make_hand(("thumb", "index"), gesture="finger_gun", center=(0.4, 0.7))
+    events: list[Event] = []
+    for i in range(10):
+        events += eng.update([hand], i * FRAME_MS)
+    trig = of(events, Triggered)[0]
+    tip = (float(hand.landmarks[8, 0]), float(hand.landmarks[8, 1]))
+    assert trig.position == pytest.approx(tip)
+    assert trig.position != pytest.approx((0.4, 0.7))
+
+
+def test_triggered_position_defaults_to_wrist() -> None:
+    eng = GestureEngine([THUMB])
+    events: list[Event] = []
+    for i in range(20):
+        events += eng.update(_at("thumb_up", 0.3, 0.5), i * FRAME_MS)
+    assert of(events, Triggered)[0].position == pytest.approx((0.3, 0.5))
+
+
+def test_effect_position_unknown_anchor_falls_back() -> None:
+    b = B("thumb_up", params={"anchor": "elbow"})
+    eng = GestureEngine([b])
+    eng.update(_at("thumb_up", 0.2, 0.4), 0)
+    assert eng.effect_position(b) == pytest.approx((0.2, 0.4))
+
+
+# ------------------------------------------------------------------ pause gesture
+
+
+def test_pause_follows_whichever_gesture_has_toggle_pause() -> None:
+    cfg = load_config()
+    pause = [b.gesture for b in cfg.bindings if b.action == "toggle_pause"]
+    assert pause == ["open_palm"]
+    sim = Sim(cfg.bindings)
+    sim.run("open_palm", 1300)
+    assert sim.engine.paused
+    sim.run("none", 300)
+    sim.run("call_me", 1300)  # the old pause gesture now does nothing while paused
+    assert sim.engine.paused and not of(sim.events, CountdownStarted)
+    sim.run("none", 2000)
+    sim.run("open_palm", 1300)
+    assert not sim.engine.paused

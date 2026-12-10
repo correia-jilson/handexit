@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from handexit.config import CUSTOM_GESTURES
 from handexit.tracking.engine import CountdownView, EngineState, HoldView
 from handexit.tracking.types import HAND_CONNECTIONS, WRIST, HandFrame
 
@@ -28,7 +29,7 @@ GREEN = (90, 210, 90)
 AMBER = (0, 190, 255)
 RED = (70, 70, 230)
 
-CUSTOM_LABELS = frozenset({"call_me", "heart_hands"})
+CUSTOM_LABELS = CUSTOM_GESTURES  # drawn in pink
 
 
 def to_pixels(landmarks: np.ndarray, width: int, height: int) -> np.ndarray:
@@ -118,6 +119,8 @@ GESTURE_EMOJI_TEXT = {  # OpenCV can't draw emoji; short readable names instead
     "open_palm": "OPEN PALM", "victory": "VICTORY", "point_up": "POINT UP",
     "thumb_up": "THUMB UP", "thumb_down": "THUMB DOWN", "fist": "FIST",
     "love_you": "LOVE YOU", "call_me": "CALL ME", "heart_hands": "HEART",
+    "ok_sign": "OK", "rock_on": "ROCK ON", "finger_heart": "FINGER HEART",
+    "finger_gun": "FINGER GUN", "pinch": "PINCH", "crossed_fingers": "FINGERS CROSSED",
 }
 
 

@@ -25,17 +25,24 @@ AppName = Literal["meet", "facetime", "whatsapp", "zoom", "teams"]
 BUILTIN_GESTURES: frozenset[str] = frozenset(
     {"fist", "open_palm", "point_up", "thumb_down", "thumb_up", "victory", "love_you"}
 )
-CUSTOM_GESTURES: frozenset[str] = frozenset({"call_me", "heart_hands"})
+CUSTOM_GESTURES: frozenset[str] = frozenset({
+    "call_me", "heart_hands", "ok_sign", "rock_on", "finger_heart", "finger_gun", "pinch",
+    "crossed_fingers",
+})
 KNOWN_GESTURES: frozenset[str] = BUILTIN_GESTURES | CUSTOM_GESTURES
 
-KNOWN_EFFECTS: frozenset[str] = frozenset({"emoji_burst", "particles", "glitch"})
+KNOWN_EFFECTS: frozenset[str] = frozenset(
+    {"emoji_burst", "particles", "glitch", "checkmark", "flames", "face_zoom"}
+)
 KNOWN_ACTIONS: frozenset[str] = frozenset(
     {"fake_bad_connection", "emergency_exit", "play_sound", "toggle_pause"}
 )
 # Actions that leave a meeting or send a message: they must have a confirm countdown.
 DESTRUCTIVE_ACTIONS: frozenset[str] = frozenset({"emergency_exit"})
 
-PARTICLE_KINDS: frozenset[str] = frozenset({"confetti", "hearts", "fireworks"})
+PARTICLE_KINDS: frozenset[str] = frozenset({"confetti", "hearts", "fireworks", "mini_hearts"})
+# Where on the hand an effect spawns (params.anchor); see tracking/types.ANCHOR_LANDMARKS.
+ANCHORS: frozenset[str] = frozenset({"wrist", "index_tip", "thumb_tip", "palm", "fingertips"})
 
 _SHORTCUT_RE = re.compile(r"^((cmd|ctrl|alt|shift)\+)*([a-z0-9]|return|escape|esc|tab|space|delete|f[0-9]{1,2})$")
 # "menu:Video > Mute": click a menu-bar item by name instead of sending keys.
@@ -78,6 +85,8 @@ class EngineSettings:
     smoothing_window: int = 8
     smoothing_ratio: float = 0.7
     heart_hands_threshold: float = 0.35
+    # A hold restarts if the wrist moves more than this fraction of the frame width.
+    hold_move_limit: float = 0.08
 
 
 @dataclass
@@ -235,6 +244,7 @@ def _validate_settings(s: Settings) -> None:
     _check(e.smoothing_window >= 1, "engine.smoothing_window: must be ≥ 1")
     _check(0.0 < e.smoothing_ratio <= 1.0, "engine.smoothing_ratio: must be in (0, 1]")
     _check(e.heart_hands_threshold > 0, "engine.heart_hands_threshold: must be > 0")
+    _check(0.0 <= e.hold_move_limit <= 1.0, "engine.hold_move_limit: must be between 0 and 1")
 
     _check(s.output.max_particles >= 0, "output.max_particles: must be ≥ 0")
     _check(bool(s.pause_hotkey.strip()), "pause_hotkey: must not be empty")
@@ -292,6 +302,15 @@ def _validate_binding(b: Binding, key: str) -> None:
         count = b.params.get("count", 12)
         _check(isinstance(count, int) and not isinstance(count, bool) and 1 <= count <= 50,
                f"{key}.params.count: must be an integer between 1 and 50")
+        _check(isinstance(b.params.get("sparkle", False), bool),
+               f"{key}.params.sparkle: expected true/false")
+    if "anchor" in b.params:
+        _check(b.params["anchor"] in ANCHORS,
+               f"{key}.params.anchor: expected one of {sorted(ANCHORS)}, got {b.params['anchor']!r}")
+    if b.effect == "face_zoom" and "zoom" in b.params:
+        z = b.params["zoom"]
+        _check(isinstance(z, (int, float)) and not isinstance(z, bool) and 1.0 <= z <= 4.0,
+               f"{key}.params.zoom: must be a number between 1 and 4")
     if b.action == "play_sound":
         _check(isinstance(b.params.get("sound"), str) and b.params["sound"] != "",
                f"{key}.params.sound: play_sound needs a sound name")

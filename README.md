@@ -6,7 +6,7 @@ sounds) and **fun effects** (emoji bursts, confetti, hearts). It sends the proce
 out through the OBS virtual camera, so people on Google Meet, FaceTime, WhatsApp, Zoom
 or Microsoft Teams see the effects too.
 
-> **Status:** Phase 5 of 6. Gestures trigger video effects (through the OBS virtual
+> **Status:** Phase 5 of 6, plus a one-hand gesture pack (👌 🤘 🫰 👉 🤌 🤞). Gestures trigger video effects (through the OBS virtual
 > camera) and meeting actions (mute, chat message, leave, excuse sounds). Actions run in
 > **dry-run** until you turn it off. Phase 6 (optional) adds a menu-bar app.
 
@@ -26,7 +26,7 @@ python3.12 -m venv .venv        # or python3.11
 source .venv/bin/activate
 pip install -e ".[dev]"
 python scripts/download_model.py   # fetches models/gesture_recognizer.task (~8 MB)
-python scripts/make_sounds.py      # makes assets/sounds/doorbell.wav and phone_ring.wav
+python scripts/make_sounds.py      # makes assets/sounds/doorbell.wav, phone_ring.wav and pew.wav
 python scripts/check_env.py        # prints a pass/fail table
 ```
 
@@ -88,11 +88,11 @@ the HUD too, for example for a demo, set `output.hud_in_vcam: true`.
 
 - a skeleton over each detected hand (orange for your right hand, blue for your left),
 - a label by the wrist, for example `R: victory 0.93`. Green means a built-in gesture,
-  pink means a custom one (`call_me` 🤙, `heart_hands` ❤️) and white means `none`,
+  pink means a custom one (`call_me` 🤙, `ok_sign` 👌, `heart_hands` ❤️, …) and white means `none`,
 - a status pill in the top-right corner (`* LIVE` or `|| PAUSED`, `DRY RUN` and the fps),
 - a **progress ring** at your wrist while you hold a bound gesture. When it fills, the
   binding triggers and a toast at the bottom says what would happen,
-- a big **3-2-1 countdown** before destructive actions (🖐 emergency exit). The countdown
+- a big **3-2-1 countdown** before destructive actions (🤙 emergency exit). The countdown
   always shows, even when the rest of the HUD is hidden.
 
 With `--debug`, the terminal logs every gesture change, plus the fps and per-stage timing
@@ -122,6 +122,11 @@ fraction of hand size).
 | `particles` / `confetti` | Coloured paper bursts up from your hand, tumbles and falls |
 | `particles` / `hearts` | ❤️ sprites float up from your hands, swaying |
 | `particles` / `fireworks` | 2–3 glowing bursts with trails across the top of the frame |
+| `particles` / `mini_hearts` | A quick flurry of small 💗 from your fingertips |
+| `checkmark` | A big glowing ✅ pops in where your hand is, then fades (~1.2 s) |
+| `flames` | 🔥 rise along the whole bottom edge for ~2 s |
+| `face_zoom` | Smoothly zooms 1.6× (`params.zoom`) on the upper centre of the frame, where your face usually is, for `duration_ms` (default 3 s), then eases back |
+| `emoji_burst` + `sparkle: true` | The burst plus twinkling stars |
 | `glitch` | Your video freezes, then pixelates, tears, splits colours and drops to black now and then, under a "⚠️ Your internet connection is unstable" banner. Lasts `duration_ms` (default 8 s), then fades back to live |
 
 HandExit draws emoji with Apple's emoji font and caches them in `assets/emoji_cache/`.
@@ -135,42 +140,58 @@ If the font is missing, it uses plain coloured circles instead. At most
   ignored.
 - **Hold:** keep the gesture up for its `hold_ms` (the ring fills). Letting go early
   cancels.
+- **Still hand:** while holding, keep your hand roughly still. If your wrist moves more
+  than 8% of the frame width (`engine.hold_move_limit`), the hold starts over, so waving
+  never triggers anything.
 - **Once per hold:** a binding fires once, then waits until you lower the gesture. Holding
   👍 doesn't spam bursts.
 - **Cooldown:** after firing, a binding can't fire again for `cooldown_ms`.
-- **Countdown:** bindings with `confirm_ms` (🖐 emergency exit) show a 3-2-1 countdown
+- **Countdown:** bindings with `confirm_ms` (🤙 emergency exit) show a 3-2-1 countdown
   after the hold. You can relax your hand during it. **To cancel, make a ✊ fist or take
   your hands out of frame.** That fist doesn't also fire confetti. While a countdown
   runs, every other gesture is ignored.
-- **Pause:** 🤙 (hold 1 s) or `p` in the preview pauses all gestures except 🤙 itself.
+- **Pause:** 🖐 (hold 1 s) or `p` in the preview pauses all gestures except 🖐 itself.
+  The pause gesture is whichever binding has `action: toggle_pause`.
   Pausing during a countdown cancels it. The global ⌃⌥P hotkey comes with the
   menu-bar app in Phase 6.
 
 ## Default gestures
 
-| Gesture | Hold | Does |
-|---|---|---|
-| ✌️ victory | 1.5 s | Fake bad connection: glitchy frozen video plus a mic mute |
-| 🖐 open palm | 2 s, then a 3-2-1 countdown | Emergency exit: posts a chat message, then leaves the meeting |
-| ☝️ point up | 1 s | Plays a doorbell sound |
-| 👍 thumb up | 0.4 s | Thumbs-up emoji burst |
-| ❤️ heart hands (two hands) | 0.5 s | Floating hearts |
-| ✊ fist | 0.8 s | Confetti. During a countdown it **cancels** instead |
-| 🤟 love you | 0.6 s | Fireworks |
-| 🤙 call me | 1 s | Pause or resume all gestures |
+| Gesture | Hold | Cooldown | Does |
+|---|---|---|---|
+| ✌️ victory | 1.5 s | 10 s | Fake bad connection: glitchy frozen video plus a mic mute |
+| 🤙 call me (thumb + pinky) | 2 s, then a 3-2-1 countdown | 30 s | Emergency exit: posts a chat message, then leaves the meeting |
+| 🖐 open palm | 1 s | 1.5 s | Pause or resume all gestures |
+| ☝️ point up | 1 s | 8 s | Plays a doorbell sound |
+| 👍 thumb up | 0.4 s | 2 s | Thumbs-up emoji burst |
+| 👎 thumb down | 0.5 s | 2 s | Thumbs-down emoji burst |
+| ✊ fist | 0.8 s | 4 s | Confetti. During a countdown it **cancels** instead |
+| 🤟 love you (thumb + index + pinky) | 0.6 s | 4 s | Fireworks |
+| ❤️ heart hands (two hands) | 0.5 s | 3 s | Floating hearts |
+| 👌 OK sign (thumb + index tips touching, other three up) | 0.5 s | 2 s | Big glowing ✅ |
+| 🤘 rock on (index + pinky up, thumb tucked) | 0.6 s | 3 s | 🔥 flames along the bottom |
+| 🫰 finger heart (thumb crossed over the index tip, others curled) | 0.5 s | 2 s | Small hearts from your fingertips |
+| 👉 finger gun (index pointing sideways, thumb up) | 0.4 s | 1.5 s | "Pew" sound + 💥 burst at your fingertip |
+| 🤌 pinch (all five fingertips together) | 0.7 s | 5 s | 1.6× zoom on your face for 3 s |
+| 🤞 fingers crossed (index over middle) | 0.6 s | 3 s | 🍀 burst with sparkles |
 
-You can edit all of these in `config/gestures.yaml`.
+🤙 ❤️ 👌 🤘 🫰 👉 🤌 🤞 are recognized by HandExit's own landmark rules
+(`handexit/tracking/custom_gestures.py`); the rest come from MediaPipe. A rule always
+wins over MediaPipe's label, and two-hand gestures (❤️) win over one-hand ones.
+
+You can edit all of these in `config/gestures.yaml`. After changing sounds, run
+`python scripts/make_sounds.py` again to create any missing `.wav` files.
 
 ## Meeting actions
 
 | Action | Gesture | What it does in the meeting app |
 |---|---|---|
 | `fake_bad_connection` | ✌️ | Mutes your mic (if `mute_on_glitch: true`) while the glitch plays. It **never unmutes you automatically**: when the glitch ends, the preview reminds you that you're still muted |
-| `emergency_exit` | 🖐 + countdown | Brings the app to the front → opens the chat → types the message → Return → waits 3 s → leaves |
-| `play_sound` | ☝️ | Plays `assets/sounds/<sound>` through your speakers, so your mic picks it up like a real doorbell. Add your own `.wav`, `.mp3` or `.aiff` files there |
+| `emergency_exit` | 🤙 + countdown | Brings the app to the front → opens the chat → types the message → Return → waits 3 s → leaves |
+| `play_sound` | ☝️ (doorbell), 👉 (pew) | Plays `assets/sounds/<sound>` through your speakers, so your mic picks it up like a real doorbell. Add your own `.wav`, `.mp3` or `.aiff` files there |
 
 Actions run in the background, so the video never stalls. **To stop an action that's
-already running**, hold ✊ or 🤙, or press `p`. For example, a ✊ during the 3-second wait
+already running**, hold ✊ or 🖐 (pause), or press `p`. For example, a ✊ during the 3-second wait
 stops `emergency_exit` before it leaves.
 
 ### Supported apps
@@ -213,7 +234,7 @@ give ⌥⌘C instead of ⌃⌘C for the chat.
 
 ### Testing actions safely
 
-1. **Dry-run (the default):** `handexit --app meet`. Join a Meet call, then try ✌️, 🖐 and ☝️.
+1. **Dry-run (the default):** `handexit --app meet`. Join a Meet call, then try ✌️, 🤙 and ☝️.
    The terminal lists every step it *would* do, for example
    `[emergency_exit] DRY RUN: would open the chat: ⌃⌘C`. It also checks that Chrome is
    running and that it can find the Meet tab, and warns `live mode would stop here` if

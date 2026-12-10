@@ -24,7 +24,11 @@ EMOJI_CACHE_DIR = PROJECT_ROOT / "assets" / "emoji_cache"
 FONT_SIZE = 160
 
 # Fallback colours (BGR) for a few emoji we use; anything else gets grey.
-_FALLBACK_COLORS = {"❤️": (60, 40, 230), "❤": (60, 40, 230), "👍": (60, 200, 255), "⚠️": (0, 200, 255)}
+_FALLBACK_COLORS = {
+    "❤️": (60, 40, 230), "❤": (60, 40, 230), "👍": (60, 200, 255), "👎": (60, 200, 255),
+    "⚠️": (0, 200, 255), "✅": (80, 190, 60), "🔥": (30, 120, 255), "💥": (40, 90, 240),
+    "🍀": (60, 170, 50), "💗": (180, 105, 255),
+}
 
 
 def codepoints(emoji: str) -> str:

@@ -93,18 +93,18 @@ def test_app_dispatch_toasts_and_history() -> None:
     cfg = load_config()
     app = App(cfg)
     thumb = cfg.binding_for("thumb_up")
-    call = cfg.binding_for("call_me")
-    assert thumb is not None and call is not None
+    pause = cfg.binding_for("open_palm")
+    assert thumb is not None and pause is not None and pause.action == "toggle_pause"
     app.dispatch([
         Triggered(thumb, (0.5, 0.5), 0),
-        Triggered(call, None, 0),
+        Triggered(pause, None, 0),
         PauseToggled(True, "gesture"),
-        Cancelled("open_palm", CancelReason.FIST, during_countdown=True),
+        Cancelled("call_me", CancelReason.FIST, during_countdown=True),
         Cancelled("fist", CancelReason.RELEASED),
     ])
     texts = [x.text for x in app.toasts.active(0)]
     assert texts == ["Gestures paused", "Cancelled (fist)"]
-    assert [e.binding.gesture for e in app.triggered] == ["thumb_up", "call_me"]
+    assert [e.binding.gesture for e in app.triggered] == ["thumb_up", "open_palm"]
     assert app.effects.has(EmojiBurst)
 
 
@@ -373,6 +373,11 @@ def manager(emoji: EmojiRenderer) -> EffectManager:
     ("particles", {"kind": "hearts"}),
     ("particles", {"kind": "fireworks"}),
     ("glitch", {}),
+    ("emoji_burst", {"emoji": "🍀", "count": 10, "sparkle": True}),
+    ("particles", {"kind": "mini_hearts"}),
+    ("checkmark", {}),
+    ("flames", {}),
+    ("face_zoom", {"zoom": 1.6}),
 ])
 def test_manager_spawns_and_finishes(manager: EffectManager, name: str, params: dict) -> None:
     assert manager.spawn(name, params, (0.5, 0.5), duration_ms=1000) is not None
@@ -626,3 +631,135 @@ def test_banner_top_left_in_both_outputs(monkeypatch: pytest.MonkeyPatch, tmp_pa
         # The banner box sits top-left and is not mirrored to the top-right.
         assert abs(int(img[bh // 2 + 8, 12].mean()) - left_bg) > 40
         assert abs(int(img[bh // 2 + 8, 320 - 12].mean()) - (230 if left_bg == 30 else 30)) < 10
+
+
+# ------------------------------------------------------------------ gesture-pack effects
+
+from handexit.effects.emoji_burst import Flames, mini_hearts  # noqa: E402
+from handexit.effects.particles import Sparkles  # noqa: E402
+from handexit.effects.stickers import Checkmark, make_glow  # noqa: E402
+from handexit.effects.zoom import FaceZoom  # noqa: E402
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("center", [(0.5, 0.5), (0.0, 0.0), (1.0, 1.0), (-0.2, 1.3)])
+def test_checkmark_safe_and_timed(sprite: np.ndarray, size: tuple[int, int], center) -> None:
+    h, w = size
+    c = Checkmark(sprite, (center[0] * w, center[1] * h), (w, h))
+    frames = run_effect(c, _frame(size))
+    assert abs(frames * DT - 1.2) < 0.1  # ~1.2 s
+
+
+def test_checkmark_pops_glows_and_fades(sprite: np.ndarray) -> None:
+    c = Checkmark(sprite, (320, 180), (640, 360))
+    scales = []
+    for _ in range(int(0.5 / DT)):
+        c.update(DT)
+        scales.append(c.scale())
+    assert max(scales) > 1.02 and abs(scales[-1] - 1.0) < 0.02  # overshoots, then settles
+    f = _frame((360, 640))
+    c.draw(f)
+    assert (f != 120).any()
+    assert c.opacity() == 1.0
+    c.age = 1.15
+    assert 0 < c.opacity() < 0.2
+
+
+def test_checkmark_stays_on_screen(sprite: np.ndarray) -> None:
+    c = Checkmark(sprite, (0, 0), (640, 360))
+    assert c.cx - c.side / 2 >= 0 and c.cy - c.side / 2 >= 0
+
+
+def test_glow_is_bigger_and_soft(sprite: np.ndarray) -> None:
+    g = make_glow(sprite, (0, 255, 0))
+    assert g.shape[0] > sprite.shape[0] and g.dtype == np.uint8
+    assert 0 < int(g[:, :, 3].max()) <= 255 and g[0, 0, 3] == 0
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_flames_rise_along_bottom(sprite: np.ndarray, size: tuple[int, int]) -> None:
+    h, w = size
+    fl = Flames(sprite, (w, h), rng=np.random.default_rng(1))
+    xs = sorted(p.x for p in fl.particles)
+    assert xs[0] < w * 0.1 and xs[-1] > w * 0.9  # spans the width
+    assert all(p.y >= h - 30 * w / 1280 for p in fl.particles)  # starts at the bottom edge
+    frames = run_effect(fl, _frame(size))
+    assert 1.5 < frames * DT < 2.6  # ~2 s
+
+
+def test_flames_draw_near_bottom_only(sprite: np.ndarray) -> None:
+    f = _frame((360, 640))
+    fl = Flames(sprite, (640, 360), rng=np.random.default_rng(2))
+    for _ in range(int(0.8 / DT)):
+        fl.update(DT)
+    fl.draw(f)
+    changed = (f != 120).any(axis=2)
+    assert changed[200:].any() and not changed[:60].any()
+
+
+def test_mini_hearts_are_small(sprite: np.ndarray) -> None:
+    mh = mini_hearts(sprite, (320, 180), (1280, 720), rng=np.random.default_rng(3))
+    assert mh.particle_count == 22
+    assert max(p.size for p in mh.particles) <= 42
+    run_effect(mh, _frame((720, 1280)))
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("center", [(0.5, 0.5), (0.0, 0.0), (1.0, 1.0)])
+def test_sparkles(size: tuple[int, int], center) -> None:
+    h, w = size
+    sp = Sparkles((center[0] * w, center[1] * h), (w, h), rng=np.random.default_rng(4))
+    f = _frame(size)
+    for _ in range(int(0.5 / DT)):
+        sp.update(DT)
+    sp.draw(f)
+    assert (f >= 120).all()  # additive light: never darkens
+    run_effect(sp, f)
+    assert sp.drop_oldest(5) == 0
+
+
+def test_face_zoom_curve() -> None:
+    z = FaceZoom((640, 360), zoom=1.6, hold_s=3.0)
+    assert z.factor() == 1.0
+    z.age = z.ease_in_s / 2
+    assert 1.0 < z.factor() < 1.6
+    z.age = z.ease_in_s + 1.0
+    assert z.factor() == pytest.approx(1.6)
+    z.age = z.ease_in_s + z.hold_s + z.ease_out_s / 2
+    assert 1.0 < z.factor() < 1.6
+    z.update(z.total_s)
+    assert z.done and z.factor() == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("focus", [(0.5, 0.38), (0.0, 0.0), (1.0, 1.0)])
+def test_face_zoom_magnifies_inside_frame(size: tuple[int, int], focus) -> None:
+    h, w = size
+    z = FaceZoom((w, h), zoom=2.0, focus=focus)
+    z.age = z.ease_in_s + 0.5
+    x0, y0, x1, y1 = z.crop_box(w, h)
+    assert 0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h
+    assert abs((x1 - x0) - w / 2) <= 1
+    f = np.zeros((h, w, 3), np.uint8)
+    f[:, : w // 2] = 255  # left half white
+    z2 = FaceZoom((w, h), zoom=2.0, focus=(0.25, 0.5))
+    z2.age = z2.ease_in_s + 0.5
+    z2.draw(f)
+    assert f.shape == (h, w, 3) and f.dtype == np.uint8
+    assert f[:, : w - 2].mean() > 250  # zoomed into the white half
+
+
+def test_face_zoom_restarts_instead_of_stacking(manager: EffectManager) -> None:
+    manager.spawn("face_zoom", {}, None, 3000)
+    manager.update(0.05)
+    manager.spawn("face_zoom", {}, None, 3000)
+    zooms = [e for e in manager.effects if isinstance(e, FaceZoom)]
+    assert len(zooms) == 1 and zooms[0].age == 0
+
+
+def test_sparkle_param_adds_sparkles(manager: EffectManager) -> None:
+    manager.spawn("emoji_burst", {"emoji": "🍀", "sparkle": True}, (0.5, 0.5))
+    assert manager.has(Sparkles) and manager.has(EmojiBurst)
+    manager.clear()
+    manager.spawn("emoji_burst", {"emoji": "👍"}, (0.5, 0.5))
+    assert not manager.has(Sparkles)

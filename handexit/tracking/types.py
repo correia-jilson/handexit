@@ -55,3 +55,14 @@ class HandFrame:
 
     def with_gesture(self, gesture: str, score: float) -> HandFrame:
         return replace(self, gesture=gesture, score=score)
+
+
+# Where on the hand an effect is placed (binding ``params.anchor``): landmark indices
+# whose mean is used.
+ANCHOR_LANDMARKS: dict[str, tuple[int, ...]] = {
+    "wrist": (WRIST,),
+    "index_tip": (INDEX_TIP,),
+    "thumb_tip": (THUMB_TIP,),
+    "palm": (WRIST, INDEX_MCP, MIDDLE_MCP, RING_MCP, PINKY_MCP),
+    "fingertips": (THUMB_TIP, INDEX_TIP, MIDDLE_TIP, RING_TIP, PINKY_TIP),
+}

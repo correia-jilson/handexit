@@ -1,4 +1,4 @@
-"""Sprite particles: an emoji burst from the hand, and floating sprites (hearts)."""
+"""Sprite particles: an emoji burst from the hand, floating sprites (hearts) and flames."""
 
 from __future__ import annotations
 
@@ -127,16 +127,18 @@ class FloatingSprites(SpriteParticles):
     fade_from = 0.5
 
     def __init__(self, sprite: np.ndarray, center: tuple[float, float], frame_size: tuple[int, int],
-                 count: int = 14, life: float = 2.6, rng: np.random.Generator | None = None) -> None:
+                 count: int = 14, life: float = 2.6, rng: np.random.Generator | None = None,
+                 size_range: tuple[float, float] = (45, 95), spread: float = 90,
+                 speed: tuple[float, float] = (150, 260)) -> None:
         rng = rng or np.random.default_rng()
         s = frame_size[0] / 1280
         particles = [
             SpriteParticle(
-                x=center[0] + rng.uniform(-90, 90) * s,
+                x=center[0] + rng.uniform(-spread, spread) * s,
                 y=center[1] + rng.uniform(-30, 30) * s,
                 vx=rng.uniform(-25, 25) * s,
-                vy=rng.uniform(-260, -150) * s,
-                size=rng.uniform(45, 95) * s,
+                vy=-rng.uniform(*speed) * s,
+                size=rng.uniform(*size_range) * s,
                 life=life * rng.uniform(0.8, 1.0),
                 angle=rng.uniform(-15, 15),
                 spin=rng.uniform(-20, 20),
@@ -146,5 +148,47 @@ class FloatingSprites(SpriteParticles):
                 phase=rng.uniform(0, 2 * np.pi),
             )
             for _ in range(count)
+        ]
+        super().__init__(sprite, frame_size, particles)
+
+
+def mini_hearts(sprite: np.ndarray, center: tuple[float, float], frame_size: tuple[int, int],
+                rng: np.random.Generator | None = None) -> FloatingSprites:
+    """A quick flurry of small hearts from the fingertips (🫰)."""
+    return FloatingSprites(sprite, center, frame_size, count=22, life=1.8, rng=rng,
+                           size_range=(20, 42), spread=40, speed=(180, 340))
+
+
+class Flames(SpriteParticles):
+    """🔥 sprites rising from the bottom edge across the whole width for ~2 s."""
+
+    gravity = -120.0  # flames speed up as they rise
+    shrink_to = 0.35
+    fade_from = 0.35
+
+    def __init__(self, sprite: np.ndarray, frame_size: tuple[int, int], count: int = 42,
+                 emit_s: float = 1.3, life: float = 0.9,
+                 rng: np.random.Generator | None = None) -> None:
+        rng = rng or np.random.default_rng()
+        w, h = frame_size
+        s = w / 1280
+        # Evenly spread along the bottom (with jitter) so there are no gaps.
+        xs = (np.arange(count) + rng.uniform(0, 1, count)) / count * w
+        particles = [
+            SpriteParticle(
+                x=float(x),
+                y=h + rng.uniform(-10, 25) * s,
+                vx=rng.uniform(-20, 20) * s,
+                vy=-rng.uniform(220, 400) * s,
+                size=rng.uniform(80, 140) * s,
+                life=life * rng.uniform(0.75, 1.0),
+                angle=rng.uniform(-8, 8),
+                spin=rng.uniform(-15, 15),
+                age=-rng.uniform(0, emit_s),
+                sway_amp=rng.uniform(4, 12) * s,
+                sway_freq=rng.uniform(1.5, 3.0),
+                phase=rng.uniform(0, 2 * np.pi),
+            )
+            for x in xs
         ]
         super().__init__(sprite, frame_size, particles)

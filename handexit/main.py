@@ -165,7 +165,9 @@ class App:
         self.frames = 0
         self.ui = UiState()
         e = cfg.settings.engine
-        self.engine = GestureEngine(cfg.bindings, e.smoothing_window, e.smoothing_ratio)
+        c = cfg.settings.camera
+        self.engine = GestureEngine(cfg.bindings, e.smoothing_window, e.smoothing_ratio,
+                                    move_limit=e.hold_move_limit, aspect=c.width / c.height)
         self.toasts = hud.Toasts()
         c = cfg.settings.camera
         self.effects = EffectManager((c.width, c.height), cfg.settings.output.max_particles)
@@ -260,8 +262,10 @@ class App:
 
     def _warn_live(self) -> None:
         s = self.cfg.settings
-        log.warning("LIVE mode: gestures will send keystrokes to %s. Hold ✊ or 🤙 to stop "
-                    "a running action.", app_label(s.target_app))
+        pause = next((b.gesture for b in self.cfg.bindings if b.action == "toggle_pause"), None)
+        log.warning("LIVE mode: gestures will send keystrokes to %s. Make a fist%s to stop "
+                    "a running action.", app_label(s.target_app),
+                    f" or the pause gesture ({pause})" if pause else "")
         if not accessibility_trusted():
             log.warning("%s", ACCESSIBILITY_HELP)
             self.toasts.add("LIVE, but no Accessibility permission: see the terminal",

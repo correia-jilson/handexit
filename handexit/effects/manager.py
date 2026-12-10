@@ -8,9 +8,11 @@ from typing import Any
 import numpy as np
 
 from handexit.effects.base import Effect, to_pixels
-from handexit.effects.emoji_burst import EmojiBurst
+from handexit.effects.emoji_burst import EmojiBurst, Flames, mini_hearts
 from handexit.effects.glitch import Glitch
-from handexit.effects.particles import Confetti, Fireworks, Hearts
+from handexit.effects.particles import Confetti, Fireworks, Hearts, Sparkles
+from handexit.effects.stickers import Checkmark
+from handexit.effects.zoom import FaceZoom
 from handexit.emoji import EmojiRenderer
 
 log = logging.getLogger(__name__)
@@ -41,6 +43,8 @@ class EffectManager:
         if name == "emoji_burst":
             sprite = self.emoji.get(str(params.get("emoji", "👍")))
             effect = EmojiBurst(sprite, center, size, count=int(params.get("count", 12)), rng=self.rng)
+            if params.get("sparkle"):
+                self.add(Sparkles(center, size, rng=self.rng))
         elif name == "particles":
             kind = params.get("kind")
             if kind == "confetti":
@@ -49,6 +53,8 @@ class EffectManager:
                 effect = Hearts(self.emoji.get("❤️"), center, size, rng=self.rng)
             elif kind == "fireworks":
                 effect = Fireworks(size, rng=self.rng)
+            elif kind == "mini_hearts":
+                effect = mini_hearts(self.emoji.get("💗"), center, size, rng=self.rng)
             else:
                 log.error("Unknown particle kind %r", kind)
                 return None
@@ -56,6 +62,15 @@ class EffectManager:
             # Only one glitch at a time: a new one restarts the timer.
             self.effects = [e for e in self.effects if not isinstance(e, Glitch)]
             effect = Glitch(size, duration_ms or DEFAULT_GLITCH_MS, emoji=self.emoji, rng=self.rng)
+        elif name == "checkmark":
+            effect = Checkmark(self.emoji.get("✅"), center, size)
+        elif name == "flames":
+            effect = Flames(self.emoji.get("🔥"), size, rng=self.rng)
+        elif name == "face_zoom":
+            # One zoom at a time: a new one restarts it.
+            self.effects = [e for e in self.effects if not isinstance(e, FaceZoom)]
+            hold_s = (duration_ms or 3000) / 1000
+            effect = FaceZoom(size, zoom=float(params.get("zoom", 1.6)), hold_s=hold_s)
         else:
             log.error("Unknown effect %r", name)
             return None

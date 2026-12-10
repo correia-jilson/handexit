@@ -112,7 +112,8 @@ class FakeKeyboard:
 class FakeSounds(SoundPlayer):
     def __init__(self, tmp: Path) -> None:
         super().__init__(tmp)
-        (tmp / "doorbell.wav").write_bytes(b"RIFF")
+        for name in ("doorbell", "pew"):
+            (tmp / f"{name}.wav").write_bytes(b"RIFF")
         self.played: list[str] = []
 
     def play(self, name: str) -> Path:
@@ -156,9 +157,10 @@ def binding(cfg, gesture: str) -> Binding:  # noqa: ANN001
     return b
 
 
-EXIT = "open_palm"
+EXIT = "call_me"
 GLITCH = "victory"
 SOUND = "point_up"
+PAUSE = "open_palm"
 
 
 # ============================================================ apps / parsing
@@ -248,7 +250,7 @@ def test_dry_run_logs_steps(world, caplog: pytest.LogCaptureFixture) -> None:  #
 
 
 @pytest.mark.parametrize("app", ["meet", "facetime", "whatsapp", "zoom", "teams"])
-@pytest.mark.parametrize("gesture", [EXIT, GLITCH, SOUND])
+@pytest.mark.parametrize("gesture", [EXIT, GLITCH, SOUND, "finger_gun"])
 def test_every_action_dry_runs_without_side_effects(world, app: str, gesture: str) -> None:  # noqa: ANN001
     world.s.target_app = app
     world.script.running |= {"Microsoft Teams"}
@@ -450,6 +452,25 @@ def test_live_sound_plays(live) -> None:  # noqa: ANN001
     assert res.ok and live.runner.sounds.played == ["doorbell"]
 
 
+def test_finger_gun_plays_pew_without_keys(live) -> None:  # noqa: ANN001
+    res = live.runner.run_sync(binding(live.cfg, "finger_gun"))
+    assert res.ok and live.runner.sounds.played == ["pew"]
+    assert live.kb.sent == [] and live.script.mutating() == []
+
+
+def test_make_sounds_synthesizes_pew(tmp_path: Path) -> None:
+    import importlib.util
+    import wave
+
+    spec = importlib.util.spec_from_file_location(
+        "make_sounds", Path(__file__).parent.parent / "scripts" / "make_sounds.py")
+    mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    assert mod.main(["--out", str(tmp_path)]) == 0
+    with wave.open(str(tmp_path / "pew.wav")) as w:
+        assert w.getframerate() == 44100 and 0.2 < w.getnframes() / 44100 < 0.6
+
+
 # ============================================================ permissions + cancellation
 
 
@@ -505,7 +526,7 @@ def test_unexpected_error_is_reported(live) -> None:  # noqa: ANN001
 
 
 def test_runner_ignores_non_actions(world) -> None:  # noqa: ANN001
-    assert world.runner.run(binding(world.cfg, "call_me")) is None  # toggle_pause
+    assert world.runner.run(binding(world.cfg, PAUSE)) is None  # toggle_pause
     assert world.runner.run(binding(world.cfg, "thumb_up")) is None  # effect only
     assert world.runner.run(replace(binding(world.cfg, SOUND), action="teleport")) is None
 
@@ -749,7 +770,7 @@ def test_app_runs_actions_and_effects(app) -> None:  # noqa: ANN001
 
     app.dispatch([Triggered(binding(app.cfg, GLITCH), None, 0),
                   Triggered(binding(app.cfg, EXIT), (0.5, 0.5), 0),
-                  Triggered(binding(app.cfg, "call_me"), None, 0)])
+                  Triggered(binding(app.cfg, PAUSE), None, 0)])
     assert app.actions.ran == ["fake_bad_connection", "emergency_exit"]
     assert app.effects.has(Glitch)
 

@@ -163,3 +163,56 @@ class Fireworks(_ArrayParticles):
             head = tuple(float(v) for v in (base * 0.8 + 110 * fade))
             cv2.circle(layer, tuple(pts[0]), thick + 1, head, -1, cv2.LINE_AA)
         cv2.add(frame, layer, dst=frame)
+
+
+class Sparkles(_ArrayParticles):
+    """Twinkling four-point stars that drift out from a point (additive light)."""
+
+    _fields = ("pos", "vel", "size", "twinkle", "color", "age", "life")
+    z = 11
+    COLORS = np.array([(255, 255, 255), (170, 245, 255), (120, 230, 255)], dtype=np.float32)
+
+    def __init__(self, center: tuple[float, float], frame_size: tuple[int, int], count: int = 36,
+                 life: float = 1.3, rng: np.random.Generator | None = None) -> None:
+        super().__init__()
+        rng = rng or np.random.default_rng()
+        self.frame_size = frame_size
+        self.s = s = frame_size[0] / 1280
+        n = int(count)
+        ang = rng.uniform(0, 2 * np.pi, n)
+        speed = rng.uniform(60, 320, n) * s
+        self.pos = np.column_stack([np.full(n, center[0], float), np.full(n, center[1], float)]) \
+            + rng.normal(0, 25 * s, (n, 2))
+        self.vel = np.column_stack([np.cos(ang) * speed, np.sin(ang) * speed - 80 * s])
+        self.size = rng.uniform(6, 16, n) * s
+        self.twinkle = rng.uniform(0, 2 * np.pi, n)
+        self.color = self.COLORS[rng.integers(0, len(self.COLORS), n)]
+        self.age = -rng.uniform(0, 0.4, n)
+        self.life = rng.uniform(0.6, 1.0, n) * life
+        self.done = n == 0
+
+    def update(self, dt: float) -> None:
+        self.age = self.age + dt
+        born = self.age > 0
+        self.vel[born] *= np.exp(-2.0 * dt)
+        self.pos[born] += self.vel[born] * dt
+        self.twinkle = self.twinkle + 14 * dt
+        self._keep(self.age < self.life)
+
+    def draw(self, frame: np.ndarray) -> None:
+        live = np.nonzero(self.age > 0)[0]
+        if len(live) == 0:
+            return
+        layer = np.zeros_like(frame)
+        for i in live:
+            fade = max(0.0, 1.0 - self.age[i] / self.life[i])
+            k = fade * (0.55 + 0.45 * np.sin(self.twinkle[i]))
+            r = max(1.0, self.size[i] * (0.6 + 0.4 * k))
+            c = tuple(float(v) * k for v in self.color[i])
+            x, y = self.pos[i]
+            for dx, dy in ((r, 0), (0, r)):
+                p0 = (int(round(x - dx)), int(round(y - dy)))
+                p1 = (int(round(x + dx)), int(round(y + dy)))
+                cv2.line(layer, p0, p1, c, max(1, round(1.5 * self.s)), cv2.LINE_AA)
+            cv2.circle(layer, (int(round(x)), int(round(y))), max(1, int(r / 4)), c, -1, cv2.LINE_AA)
+        cv2.add(frame, layer, dst=frame)
