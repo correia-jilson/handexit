@@ -3,12 +3,12 @@
 Control your meetings with hand gestures. HandExit watches your Mac's camera and responds
 to gestures with **meeting exit actions** (fake bad connection, emergency leave, excuse
 sounds) and **fun effects** (emoji bursts, confetti, hearts). It sends the processed video
-out through the OBS virtual camera, so people on Zoom, Google Meet or Microsoft Teams see
-the effects too.
+out through the OBS virtual camera, so people on Google Meet, FaceTime, WhatsApp, Zoom
+or Microsoft Teams see the effects too.
 
-> **Status:** Phase 4 of 6. Gestures trigger video effects, which go out through the
-> OBS virtual camera. Meeting actions (mute, chat message, leave, sounds) arrive in
-> Phase 5. Until then, an action trigger only shows a toast in the preview.
+> **Status:** Phase 5 of 6. Gestures trigger video effects (through the OBS virtual
+> camera) and meeting actions (mute, chat message, leave, excuse sounds). Actions run in
+> **dry-run** until you turn it off. Phase 6 (optional) adds a menu-bar app.
 
 ## Requirements
 
@@ -26,6 +26,7 @@ python3.12 -m venv .venv        # or python3.11
 source .venv/bin/activate
 pip install -e ".[dev]"
 python scripts/download_model.py   # fetches models/gesture_recognizer.task (~8 MB)
+python scripts/make_sounds.py      # makes assets/sounds/doorbell.wav and phone_ring.wav
 python scripts/check_env.py        # prints a pass/fail table
 ```
 
@@ -51,7 +52,7 @@ Options: `--camera N`, `--skip-camera`, `--skip-vcam`, `--no-color`, `--verbose`
 ## Usage
 
 ```
-handexit [--app zoom|meet|teams] [--camera 0] [--video path.mp4]
+handexit [--app meet|facetime|whatsapp|zoom|teams] [--camera 0] [--video path.mp4]
          [--no-vcam] [--no-preview] [--dry-run | --live]
          [--width 1280 --height 720 --fps 30] [--config-dir DIR] [--debug]
 ```
@@ -160,6 +161,76 @@ If the font is missing, it uses plain coloured circles instead. At most
 
 You can edit all of these in `config/gestures.yaml`.
 
+## Meeting actions
+
+| Action | Gesture | What it does in the meeting app |
+|---|---|---|
+| `fake_bad_connection` | ✌️ | Mutes your mic (if `mute_on_glitch: true`) while the glitch plays. It **never unmutes you automatically**: when the glitch ends, the preview reminds you that you're still muted |
+| `emergency_exit` | 🖐 + countdown | Brings the app to the front → opens the chat → types the message → Return → waits 3 s → leaves |
+| `play_sound` | ☝️ | Plays `assets/sounds/<sound>` through your speakers, so your mic picks it up like a real doorbell. Add your own `.wav`, `.mp3` or `.aiff` files there |
+
+Actions run in the background, so the video never stalls. **To stop an action that's
+already running**, hold ✊ or 🤙, or press `p`. For example, a ✊ during the 3-second wait
+stops `emergency_exit` before it leaves.
+
+### Supported apps
+
+Pick one with `target_app` in `settings.yaml` (default **`meet`**) or `--app`.
+
+| App | `--app` | Mute | Chat message | Leave | Notes |
+|---|---|---|---|---|---|
+| **Google Meet** (Chrome) | `meet` | ⌘D | ⌃⌘C, then type | ⌘W (closes the Meet tab) | HandExit finds the tab whose URL is a call (`meet.google.com/abc-defg-hij`) and brings it to the front. Also works with Brave or Edge: change `process_name` |
+| **FaceTime** | `facetime` | *set it up* | none (FaceTime has no chat) | *set it up* | Apple doesn't document shortcuts for these. See below |
+| **WhatsApp** | `whatsapp` | ⇧⌘M | skipped on purpose | Esc | Shortcuts come from third-party guides, so check them. The chat message is off because the chat that's open might not be the person you're calling |
+| Zoom | `zoom` | ⇧⌘A | ⇧⌘H, then type | ⌘W, then Return | |
+| Teams | `teams` | ⇧⌘M | none | ⇧⌘H | |
+
+> **Shortcuts toggle.** If you're already muted, ✌️ *unmutes* you. Start unmuted.
+
+### Setting up and checking the shortcuts (do this once per app)
+
+Each entry in `app_profiles` is either a key shortcut or a **menu item** to click:
+
+```yaml
+facetime:
+  process_name: "FaceTime"
+  toggle_mic: "menu:Video > Mute"        # click this menu item
+  leave: "cmd+w"                         # or press this shortcut
+```
+
+Menu items are more reliable than shortcuts because they don't depend on the key
+combination. To see the real menus and shortcuts for **your** app version and language,
+start a test call and run:
+
+```bash
+python scripts/probe_app.py "FaceTime"
+python scripts/probe_app.py "WhatsApp" --grep mute end call
+```
+
+The script only *reads* the menus and prints values you can paste into `settings.yaml`.
+For Google Meet, press **Shift + ?** during a call to see its shortcut list. Some guides
+give ⌥⌘C instead of ⌃⌘C for the chat.
+
+### Testing actions safely
+
+1. **Dry-run (the default):** `handexit --app meet`. Join a Meet call, then try ✌️, 🖐 and ☝️.
+   The terminal lists every step it *would* do, for example
+   `[emergency_exit] DRY RUN: would open the chat: ⌃⌘C`. It also checks that Chrome is
+   running and that it can find the Meet tab, and warns `live mode would stop here` if
+   not. No keys are sent and no sounds play.
+2. **Live, in a throwaway call:** start a Meet call with only yourself and run
+   `handexit --app meet --live`. The first time, macOS asks whether your terminal may
+   control *Google Chrome* and *System Events*. Allow both.
+3. Then try the same in FaceTime and WhatsApp test calls, after filling in their profiles.
+
+**Built-in safety:**
+- Before **every** keystroke, HandExit checks that the target app is the front app, and
+  for Meet that the active tab is the call. If you switch to another app mid-sequence,
+  it stops instead of typing into the wrong window.
+- Apps that aren't running are never launched.
+- Without the Accessibility permission, actions stop before touching anything, and the
+  terminal explains how to grant it. Effects keep working.
+
 ## Configuration
 
 - `config/settings.yaml`: camera, resolution, fps, target app, thresholds, output and
@@ -183,14 +254,16 @@ off in one of two ways:
 ### Meeting shortcuts: check them
 
 Shortcuts differ by app version and region. Check the `app_profiles` section in
-`config/settings.yaml` against your app before you use `--live`.
+`config/settings.yaml` against your app before you use `--live`. See
+[Setting up and checking the shortcuts](#setting-up-and-checking-the-shortcuts-do-this-once-per-app).
 
 ## Permissions
 
 | Permission | Why | Where |
 |---|---|---|
 | **Camera** | Read your webcam | System Settings → Privacy & Security → Camera → your terminal or IDE |
-| **Accessibility** | Send meeting shortcuts (only needed for `--live`) | System Settings → Privacy & Security → Accessibility → your terminal or IDE |
+| **Accessibility** | Send meeting shortcuts and click menus (only needed for `--live`, and for `probe_app.py`) | System Settings → Privacy & Security → Accessibility → your terminal or IDE |
+| **Automation** | Find the Meet tab, bring apps to the front, check which app is in front | macOS asks the first time ("… wants to control Google Chrome / System Events"). Click Allow. Change it later in System Settings → Privacy & Security → Automation |
 | **Input Monitoring** | Global pause hotkey ⌃⌥P (optional) | System Settings → Privacy & Security → Input Monitoring |
 
 ## Warnings
@@ -212,5 +285,5 @@ Build progress (see `CLAUDE.md`):
 - [x] Phase 2: tracking (camera, MediaPipe, custom gestures, preview)
 - [x] Phase 3: gesture engine and HUD
 - [x] Phase 4: effects and virtual camera
-- [ ] Phase 5: actions
+- [x] Phase 5: actions
 - [ ] Phase 6: polish (menu bar, hotkey)

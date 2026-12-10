@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_DIR = PROJECT_ROOT / "config"
 
-AppName = Literal["zoom", "meet", "teams"]
+AppName = Literal["meet", "facetime", "whatsapp", "zoom", "teams"]
 
 BUILTIN_GESTURES: frozenset[str] = frozenset(
     {"fist", "open_palm", "point_up", "thumb_down", "thumb_up", "victory", "love_you"}
@@ -37,7 +37,9 @@ DESTRUCTIVE_ACTIONS: frozenset[str] = frozenset({"emergency_exit"})
 
 PARTICLE_KINDS: frozenset[str] = frozenset({"confetti", "hearts", "fireworks"})
 
-_SHORTCUT_RE = re.compile(r"^((cmd|ctrl|alt|shift)\+)*[a-z0-9]+$")
+_SHORTCUT_RE = re.compile(r"^((cmd|ctrl|alt|shift)\+)*([a-z0-9]|return|escape|esc|tab|space|delete|f[0-9]{1,2})$")
+# "menu:Video > Mute": click a menu-bar item by name instead of sending keys.
+_MENU_RE = re.compile(r"^menu:\s*[^>\s][^>]*(>\s*[^>\s][^>]*)+$")
 _PROFILE_SHORTCUT_KEYS = ("toggle_mic", "toggle_camera", "open_chat", "leave", "leave_confirm")
 
 
@@ -241,10 +243,17 @@ def _validate_settings(s: Settings) -> None:
         _check(app in get_args(AppName),
                f"app_profiles.{app}: unknown app (valid: {', '.join(get_args(AppName))})")
         for k in _PROFILE_SHORTCUT_KEYS:
-            v = getattr(prof, k).strip().lower()
+            raw = getattr(prof, k).strip()
+            if raw.lower().startswith("menu:"):
+                _check(bool(_MENU_RE.match(raw)),
+                       f"app_profiles.{app}.{k}: invalid menu path {raw!r} "
+                       "(use e.g. 'menu:Video > Mute')")
+                setattr(prof, k, raw)
+                continue
+            v = raw.lower()
             _check(v == "" or bool(_SHORTCUT_RE.match(v)),
-                   f"app_profiles.{app}.{k}: invalid shortcut {getattr(prof, k)!r} "
-                   "(use e.g. 'cmd+shift+a')")
+                   f"app_profiles.{app}.{k}: invalid shortcut {raw!r} "
+                   "(use e.g. 'cmd+shift+a' or 'menu:Video > Mute')")
             setattr(prof, k, v)
 
 

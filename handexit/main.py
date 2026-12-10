@@ -6,24 +6,32 @@ Recognition, effects and the preview work on the mirrored (selfie) view. The fra
 sent to the virtual camera is flipped back to the true orientation, like a real webcam
 (unless ``output.vcam_mirror``); text overlays such as the glitch banner are drawn after
 that flip so they read correctly. The HUD is drawn after the frame goes to the virtual
-camera (unless ``output.hud_in_vcam``), so meeting participants never see it. Actions arrive in Phase 5.
+camera (unless ``output.hud_in_vcam``), so meeting participants never see it. Actions
+(keystrokes, AppleScript, sounds) run on a small thread pool so they never block the
+frame loop.
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
+import queue
 import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import get_args
 
 import cv2
 import numpy as np
 
 from handexit import __version__
+from handexit.actions.apps import app_label
+from handexit.actions.base import Notice
+from handexit.actions.keyboard import ACCESSIBILITY_HELP, accessibility_trusted
+from handexit.actions.sequences import ActionRunner
 from handexit.camera import Camera, CameraError, downscale
-from handexit.config import Config, ConfigError, load_config
+from handexit.config import AppName, Config, ConfigError, load_config
 from handexit.effects import hud
 from handexit.effects.glitch import Glitch
 from handexit.effects.manager import EffectManager
@@ -51,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="handexit",
         description="Hand-gesture meeting exits and fun effects for Zoom, Meet and Teams.",
     )
-    p.add_argument("--app", choices=["zoom", "meet", "teams"], help="target meeting app")
+    p.add_argument("--app", choices=list(get_args(AppName)), help="target meeting app")
     p.add_argument("--camera", type=int, metavar="N", help="camera index (default from settings)")
     p.add_argument("--video", type=Path, metavar="PATH", help="play a video file (looped) instead of the webcam")
     p.add_argument("--no-vcam", action="store_true", help="don't send output to the OBS virtual camera")
@@ -141,6 +149,7 @@ class UiState:
     show_hud: bool = True
     quit: bool = False
     glitching: bool = False
+    muted_by_glitch: bool = False
     last_labels: dict[str, str] = field(default_factory=dict)
 
 
@@ -163,6 +172,8 @@ class App:
         self.now_ms = 0
         self.triggered: list[Triggered] = []  # history, for tests and debugging
         self.vcam_active = False
+        self.notices: queue.SimpleQueue[Notice] = queue.SimpleQueue()
+        self.actions = ActionRunner(cfg.settings, notify=self.notices.put)
 
     # -- keys ------------------------------------------------------------------------
     def handle_key(self, key: str | None) -> None:
@@ -174,6 +185,8 @@ class App:
         elif key == "d":
             s.dry_run = not s.dry_run
             log.info("Dry-run %s", "ON" if s.dry_run else "OFF (LIVE)")
+            if not s.dry_run:
+                self._warn_live()
             self.toasts.add("Dry-run ON" if s.dry_run else "LIVE: actions will send keystrokes",
                             self.now_ms, color=hud.AMBER if s.dry_run else hud.RED)
         elif key == "h":
@@ -199,6 +212,8 @@ class App:
                     log.debug("Hold of %s cancelled (%s)", ev.gesture, ev.reason.value)
             elif isinstance(ev, PauseToggled):
                 log.info("Gestures %s (%s)", "PAUSED" if ev.paused else "resumed", ev.source)
+                if ev.paused:
+                    self.actions.cancel_all("paused")
                 self.toasts.add("Gestures paused" if ev.paused else "Gestures resumed", now,
                                 color=hud.AMBER if ev.paused else hud.GREEN)
             elif isinstance(ev, Triggered):
@@ -207,17 +222,50 @@ class App:
     def _on_triggered(self, ev: Triggered) -> None:
         b = ev.binding
         self.triggered.append(ev)
-        name = hud.GESTURE_EMOJI_TEXT.get(b.gesture, b.gesture)
         if b.action == "toggle_pause":
             return  # handled by the engine; PauseToggled shows the toast
         parts = [p for p in (b.effect, b.action) if p]
         log.info("Triggered %s → %s%s", b.gesture, " + ".join(parts),
                  " (dry run)" if self.cfg.settings.dry_run else "")
+        if b.gesture == "fist" and self.actions.cancel_all("fist"):
+            self.toasts.add("Cancelling running action", self.now_ms, color=hud.AMBER)
         if b.effect is not None:
             self.effects.spawn(b.effect, b.params, ev.position, b.duration_ms)
         if b.action is not None:
-            # Phase 5 stand-in: actions aren't wired up yet.
-            self.toasts.add(f"{name}: {b.action}", self.now_ms, color=hud.GREEN)
+            self.actions.run(b)
+
+    NOTICE_COLORS = {"info": hud.WHITE, "ok": hud.GREEN, "warn": hud.AMBER, "error": hud.RED}
+
+    def drain_notices(self) -> None:
+        """Move messages from action threads onto the HUD (main thread only)."""
+        while True:
+            try:
+                n = self.notices.get_nowait()
+            except queue.Empty:
+                return
+            if n.kind == "muted":
+                self.ui.muted_by_glitch = True
+            self.toasts.add(n.text, self.now_ms, duration_ms=4000 if n.level == "error" else 2500,
+                            color=self.NOTICE_COLORS.get(n.level, hud.WHITE))
+
+    def on_glitch_ended(self) -> None:
+        log.info("Fake bad connection ended")
+        if self.ui.muted_by_glitch:
+            # Never unmute automatically: remind the user instead.
+            app = app_label(self.cfg.settings.target_app)
+            log.info("Reminder: you're still muted in %s", app)
+            self.toasts.add(f"You're still muted in {app}: unmute when ready", self.now_ms,
+                            duration_ms=8000, color=hud.AMBER)
+            self.ui.muted_by_glitch = False
+
+    def _warn_live(self) -> None:
+        s = self.cfg.settings
+        log.warning("LIVE mode: gestures will send keystrokes to %s. Hold ✊ or 🤙 to stop "
+                    "a running action.", app_label(s.target_app))
+        if not accessibility_trusted():
+            log.warning("%s", ACCESSIBILITY_HELP)
+            self.toasts.add("LIVE, but no Accessibility permission: see the terminal",
+                            self.now_ms, duration_ms=6000, color=hud.RED)
 
     def draw_hud(self, frame: np.ndarray, hands: list[HandFrame], fps: float) -> None:
         state = self.engine.state()
@@ -246,6 +294,8 @@ class App:
         c = s.camera
         r = s.recognition
 
+        if not s.dry_run:
+            self._warn_live()
         if not s.output.preview:
             log.info("Running headless (--no-preview). Press Ctrl+C to stop.")
 
@@ -320,7 +370,8 @@ class App:
                 if glitching != self.ui.glitching:
                     self.ui.glitching = glitching
                     if not glitching:
-                        log.info("Fake bad connection ended")
+                        self.on_glitch_ended()
+                self.drain_notices()
 
                 overlays_on_frame = False
                 if vcam is not None:
@@ -363,6 +414,7 @@ class App:
         finally:
             camera.release()
             recognizer.close()
+            self.actions.shutdown()
             if vcam is not None:
                 vcam.close()
             if preview is not None:

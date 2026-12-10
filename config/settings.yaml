@@ -5,8 +5,8 @@
 # Set to false (or run with --live) only after testing in a throwaway meeting.
 dry_run: true
 
-# --- Target meeting app: zoom | meet | teams ---------------------------------
-target_app: zoom
+# --- Target meeting app: meet | facetime | whatsapp | zoom | teams ------------
+target_app: meet
 
 # --- Camera -------------------------------------------------------------------
 camera:
@@ -47,9 +47,38 @@ output:
 mute_on_glitch: true
 pause_hotkey: "<ctrl>+<alt>+p"
 
-# Meeting shortcuts change between app versions and regions. Check these!
-# Format: modifier names (cmd, ctrl, alt, shift) joined with "+", then the key.
+# Meeting shortcuts change between app versions and regions. CHECK THESE before --live.
+# Each entry is either a key shortcut or a menu-bar item to click:
+#   "cmd+shift+a"           modifiers (cmd, ctrl, alt, shift) + one key
+#                           (a-z, 0-9, return, escape, tab, space, delete, f1-f12)
+#   "menu:Video > Mute"     click that menu-bar item (works whatever the shortcut is)
+#   ""                      not available: that step is skipped
+# To see an app's real menus and shortcuts, start a test call and run:
+#   python scripts/probe_app.py "FaceTime"
+#
+# toggle_* shortcuts TOGGLE: if you're already muted, the fake bad connection unmutes you.
 app_profiles:
+  meet:                       # Google Meet in a Chrome tab
+    process_name: "Google Chrome"     # or "Brave Browser", "Microsoft Edge", "Arc"
+    url_match: "meet.google.com"
+    toggle_mic: "cmd+d"
+    toggle_camera: "cmd+e"
+    open_chat: "cmd+ctrl+c"   # some guides say cmd+alt+c: press Shift+? in a call to check
+    leave: "cmd+w"            # closes the Meet tab, which leaves the call
+  facetime:
+    process_name: "FaceTime"
+    # FaceTime has no documented mute/end-call shortcuts. Run probe_app.py during a
+    # call and fill these in (e.g. "menu:Video > Mute").
+    toggle_mic: ""
+    toggle_camera: ""
+    open_chat: ""             # FaceTime has no in-call chat
+    leave: ""
+  whatsapp:
+    process_name: "WhatsApp"
+    toggle_mic: "cmd+shift+m"   # from third-party guides: verify
+    toggle_camera: ""
+    open_chat: ""             # off on purpose: the open chat may not be the caller's
+    leave: "escape"           # ends the call when the call window is in front: verify
   zoom:
     process_name: "zoom.us"
     toggle_mic: "cmd+shift+a"
@@ -57,13 +86,6 @@ app_profiles:
     open_chat: "cmd+shift+h"
     leave: "cmd+w"
     leave_confirm: "return"
-  meet:
-    process_name: "Google Chrome"
-    url_match: "meet.google.com"
-    toggle_mic: "cmd+d"
-    toggle_camera: "cmd+e"
-    open_chat: "cmd+ctrl+c"
-    leave: "cmd+w"
   teams:
     process_name: "Microsoft Teams"
     toggle_mic: "cmd+shift+m"

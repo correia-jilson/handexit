@@ -37,7 +37,7 @@ def test_shipped_config_loads() -> None:
     assert {b.gesture for b in cfg.bindings} == {
         "victory", "open_palm", "point_up", "thumb_up", "heart_hands", "fist", "love_you", "call_me",
     }
-    assert set(cfg.settings.app_profiles) == {"zoom", "meet", "teams"}
+    assert set(cfg.settings.app_profiles) == {"zoom", "meet", "teams", "facetime", "whatsapp"}
 
 
 def test_shipped_bindings_values() -> None:
@@ -213,7 +213,7 @@ def test_cli_overrides() -> None:
 
 def test_cli_defaults_keep_settings() -> None:
     s = apply_overrides(load_config(), build_parser().parse_args([])).settings
-    assert s.dry_run is True and s.target_app == "zoom" and s.output.vcam is True
+    assert s.dry_run is True and s.target_app == "meet" and s.output.vcam is True
 
 
 def test_cli_dry_run_and_live_are_exclusive() -> None:
@@ -224,3 +224,21 @@ def test_cli_dry_run_and_live_are_exclusive() -> None:
 def test_cli_rejects_bad_numbers() -> None:
     with pytest.raises(ConfigError, match="--fps"):
         apply_overrides(load_config(), build_parser().parse_args(["--fps", "0"]))
+
+
+def test_menu_paths_accepted(settings_data: dict) -> None:
+    settings_data["app_profiles"]["facetime"]["leave"] = "menu:Video > End Call"
+    s = parse_settings(settings_data)
+    assert s.app_profiles["facetime"].leave == "menu:Video > End Call"  # case kept
+
+
+@pytest.mark.parametrize("value", ["menu:", "menu:Video", "menu: > Mute", "cmd+shift+", "hyper+a"])
+def test_bad_profile_values_rejected(settings_data: dict, value: str) -> None:
+    settings_data["app_profiles"]["whatsapp"]["leave"] = value
+    with pytest.raises(ConfigError, match="app_profiles.whatsapp.leave"):
+        parse_settings(settings_data)
+
+
+@pytest.mark.parametrize("app", ["meet", "facetime", "whatsapp", "zoom", "teams"])
+def test_cli_accepts_all_apps(app: str) -> None:
+    assert build_parser().parse_args(["--app", app]).app == app
