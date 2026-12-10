@@ -1,14 +1,19 @@
 """Heads-up display drawn on the local preview: hand skeletons, gesture labels, status.
 
 The HUD is for the user only; by default it never reaches the virtual camera
-(``output.hud_in_vcam: false``). Hold-progress rings and countdowns arrive in Phase 3.
+(``output.hud_in_vcam: false``). It draws hold-progress rings at the wrist, the 3-2-1
+confirm countdown, short toasts and the status pill.
 """
 
 from __future__ import annotations
 
+from collections import deque
+from dataclasses import dataclass
+
 import cv2
 import numpy as np
 
+from handexit.tracking.engine import CountdownView, EngineState, HoldView
 from handexit.tracking.types import HAND_CONNECTIONS, WRIST, HandFrame
 
 FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -102,3 +107,118 @@ def draw_status(
     for (text, color), (tw, _) in zip(parts, sizes):
         cv2.putText(frame, text, (x, y1 - pad), FONT, font_scale, color, thick, cv2.LINE_AA)
         x += tw + gap
+
+
+# --------------------------------------------------------------------------- engine overlays
+
+GESTURE_EMOJI_TEXT = {  # OpenCV can't draw emoji; short readable names instead
+    "open_palm": "OPEN PALM", "victory": "VICTORY", "point_up": "POINT UP",
+    "thumb_up": "THUMB UP", "thumb_down": "THUMB DOWN", "fist": "FIST",
+    "love_you": "LOVE YOU", "call_me": "CALL ME", "heart_hands": "HEART",
+}
+
+
+def _px(pos: tuple[float, float], frame: np.ndarray) -> tuple[int, int]:
+    h, w = frame.shape[:2]
+    return (int(np.clip(pos[0], 0, 1) * w), int(np.clip(pos[1], 0, 1) * h))
+
+
+def draw_progress_ring(
+    frame: np.ndarray,
+    center: tuple[int, int],
+    progress: float,
+    radius: int,
+    color: tuple[int, int, int] = GREEN,
+    thickness: int = 6,
+) -> None:
+    """A ring that fills clockwise from 12 o'clock as ``progress`` goes 0 → 1."""
+    progress = float(np.clip(progress, 0.0, 1.0))
+    cv2.circle(frame, center, radius, (60, 60, 60), thickness, cv2.LINE_AA)
+    if progress > 0:
+        cv2.ellipse(frame, center, (radius, radius), -90, 0, 360 * progress, color,
+                    thickness, cv2.LINE_AA)
+
+
+def draw_holds(frame: np.ndarray, holds: tuple[HoldView, ...]) -> None:
+    w = frame.shape[1]
+    radius = max(12, int(w * 0.03))
+    for hold in holds:
+        if hold.position is None:
+            continue
+        draw_progress_ring(frame, _px(hold.position, frame), hold.progress, radius,
+                           thickness=max(3, radius // 6))
+
+
+def draw_countdown(frame: np.ndarray, cd: CountdownView) -> None:
+    """Big digit in the middle of the frame with a draining ring and a cancel hint."""
+    h, w = frame.shape[:2]
+    center = (w // 2, h // 2)
+    radius = int(min(w, h) * 0.16)
+    # Dim the whole frame a little so the countdown stands out.
+    frame[:] = (frame.astype(np.uint16) * 3 // 5).astype(np.uint8)
+    frac = cd.remaining_ms / cd.total_ms if cd.total_ms else 0.0
+    draw_progress_ring(frame, center, frac, radius, RED, max(4, radius // 8))
+
+    digit = str(cd.seconds_left)
+    scale = radius / 28
+    thick = max(2, int(scale * 2))
+    (tw, th), _ = cv2.getTextSize(digit, FONT, scale, thick)
+    draw_text(frame, digit, (center[0] - tw // 2, center[1] + th // 2), scale, WHITE, thick)
+
+    s = max(0.5, w / 1600)
+    title = cd.label.replace("_", " ").upper()
+    hint = "make a FIST or drop your hands to cancel"
+    for text, dy, color in ((title, -radius - int(25 * s), AMBER), (hint, radius + int(45 * s), WHITE)):
+        (tw, _), _ = cv2.getTextSize(text, FONT, 0.9 * s, max(1, round(2 * s)))
+        draw_text(frame, text, (center[0] - tw // 2, center[1] + dy), 0.9 * s, color, max(1, round(2 * s)))
+
+
+def draw_engine(frame: np.ndarray, state: EngineState) -> None:
+    if state.countdown is not None:
+        draw_countdown(frame, state.countdown)
+    draw_holds(frame, state.holds)
+
+
+# --------------------------------------------------------------------------- toasts
+
+
+@dataclass
+class Toast:
+    text: str
+    until_ms: int
+    color: tuple[int, int, int]
+
+
+class Toasts:
+    """Short messages stacked at the bottom of the preview."""
+
+    def __init__(self, max_items: int = 4) -> None:
+        self._items: deque[Toast] = deque(maxlen=max_items)
+
+    def add(self, text: str, now_ms: int, duration_ms: int = 2500,
+            color: tuple[int, int, int] = WHITE) -> None:
+        self._items.append(Toast(text, now_ms + duration_ms, color))
+
+    def active(self, now_ms: int) -> list[Toast]:
+        while self._items and self._items[0].until_ms <= now_ms:
+            self._items.popleft()
+        return [t for t in self._items if t.until_ms > now_ms]
+
+    def draw(self, frame: np.ndarray, now_ms: int) -> None:
+        h, w = frame.shape[:2]
+        s = max(0.5, w / 1600)
+        thick = max(1, round(2 * s))
+        y = h - int(20 * s)
+        for toast in reversed(self.active(now_ms)):
+            (tw, th), _ = cv2.getTextSize(toast.text, FONT, 0.8 * s, thick)
+            x = max(5, (w - tw) // 2)
+            pad = int(8 * s)
+            y0, y1 = max(0, y - th - pad), min(h, y + pad)
+            x0, x1 = max(0, x - pad), min(w, x + tw + pad)
+            if y1 > y0 and x1 > x0:
+                roi = frame[y0:y1, x0:x1]
+                roi[:] = (roi.astype(np.uint16) * 2 // 5).astype(np.uint8)
+            cv2.putText(frame, toast.text, (x, y), FONT, 0.8 * s, toast.color, thick, cv2.LINE_AA)
+            y -= th + 3 * pad
+            if y < th:
+                break

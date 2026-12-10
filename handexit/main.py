@@ -1,8 +1,8 @@
 """HandExit command-line entry point.
 
 Pipeline (main thread): camera → mirror → downscale → MediaPipe → custom gestures
-→ HUD → preview. The gesture engine, effects, virtual camera and actions plug in
-during Phases 3–5.
+→ gesture engine → dispatch events → HUD → preview. Effects, the virtual camera and
+actions plug into the dispatcher during Phases 4–5.
 """
 
 from __future__ import annotations
@@ -24,6 +24,15 @@ from handexit.effects import hud
 from handexit.output.preview import Preview
 from handexit.timing import FpsMeter, StageTimer
 from handexit.tracking.custom_gestures import CustomGestures
+from handexit.tracking.engine import (
+    Cancelled,
+    CountdownStarted,
+    Event,
+    GestureEngine,
+    GestureStarted,
+    PauseToggled,
+    Triggered,
+)
 from handexit.tracking.recognizer import Recognizer, RecognizerError
 from handexit.tracking.types import HandFrame
 
@@ -122,7 +131,6 @@ CAMERA_TIMEOUT_S = 3.0
 class UiState:
     """Toggles driven by preview keys."""
 
-    paused: bool = False
     show_hud: bool = True
     quit: bool = False
     last_labels: dict[str, str] = field(default_factory=dict)
@@ -139,6 +147,11 @@ class App:
         self.max_frames = max_frames  # stop after this many frames (tests, benchmarks)
         self.frames = 0
         self.ui = UiState()
+        e = cfg.settings.engine
+        self.engine = GestureEngine(cfg.bindings, e.smoothing_window, e.smoothing_ratio)
+        self.toasts = hud.Toasts()
+        self.now_ms = 0
+        self.triggered: list[Triggered] = []  # history, for tests and debugging
 
     # -- keys ------------------------------------------------------------------------
     def handle_key(self, key: str | None) -> None:
@@ -146,14 +159,51 @@ class App:
         if key in ("q", "close"):
             self.ui.quit = True
         elif key == "p":
-            self.ui.paused = not self.ui.paused
-            log.info("Gestures %s", "PAUSED" if self.ui.paused else "resumed")
+            self.dispatch(self.engine.toggle_pause("key"))
         elif key == "d":
             s.dry_run = not s.dry_run
             log.info("Dry-run %s", "ON" if s.dry_run else "OFF (LIVE)")
+            self.toasts.add("Dry-run ON" if s.dry_run else "LIVE: actions will send keystrokes",
+                            self.now_ms, color=hud.AMBER if s.dry_run else hud.RED)
         elif key == "h":
             self.ui.show_hud = not self.ui.show_hud
             log.info("HUD %s", "shown" if self.ui.show_hud else "hidden")
+
+    # -- events ----------------------------------------------------------------------
+    def dispatch(self, events: list[Event]) -> None:
+        """React to engine events. Effects (Phase 4) and actions (Phase 5) hook in here."""
+        now = self.now_ms
+        for ev in events:
+            if isinstance(ev, GestureStarted):
+                log.debug("Holding %s", ev.gesture)
+            elif isinstance(ev, CountdownStarted):
+                log.info("Countdown started for %s (%d ms): make a fist or drop your hands to cancel",
+                         ev.gesture, ev.total_ms)
+            elif isinstance(ev, Cancelled):
+                if ev.during_countdown:
+                    log.info("Countdown for %s cancelled (%s)", ev.gesture, ev.reason.value)
+                    self.toasts.add(f"Cancelled ({ev.reason.value.replace('_', ' ')})", now,
+                                    color=hud.AMBER)
+                else:
+                    log.debug("Hold of %s cancelled (%s)", ev.gesture, ev.reason.value)
+            elif isinstance(ev, PauseToggled):
+                log.info("Gestures %s (%s)", "PAUSED" if ev.paused else "resumed", ev.source)
+                self.toasts.add("Gestures paused" if ev.paused else "Gestures resumed", now,
+                                color=hud.AMBER if ev.paused else hud.GREEN)
+            elif isinstance(ev, Triggered):
+                self._on_triggered(ev)
+
+    def _on_triggered(self, ev: Triggered) -> None:
+        b = ev.binding
+        self.triggered.append(ev)
+        name = hud.GESTURE_EMOJI_TEXT.get(b.gesture, b.gesture)
+        if b.action == "toggle_pause":
+            return  # handled by the engine; PauseToggled shows the toast
+        parts = [p for p in (b.effect, b.action) if p]
+        log.info("Triggered %s → %s%s", b.gesture, " + ".join(parts),
+                 " (dry run)" if self.cfg.settings.dry_run else "")
+        # Phase 3 stand-in: effects arrive in Phase 4 and actions in Phase 5.
+        self.toasts.add(f"{name}: {' + '.join(parts)}", self.now_ms, color=hud.GREEN)
 
     def _log_label_changes(self, hands: list[HandFrame]) -> None:
         labels = {h.handedness: h.gesture for h in hands}
@@ -222,19 +272,27 @@ class App:
 
                 with timer.stage("recognize"):
                     small = downscale(frame, r.input_width)
-                    ts_ms = int((loop_start - t0) * 1000)
-                    hands = recognizer.process(small, ts_ms)
+                    self.now_ms = int((loop_start - t0) * 1000)
+                    hands = recognizer.process(small, self.now_ms)
                 with timer.stage("classify"):
                     hands = custom.classify(hands, aspect)
                 if self.debug:
                     self._log_label_changes(hands)
+                with timer.stage("engine"):
+                    self.dispatch(self.engine.update(hands, self.now_ms))
 
                 fps = fps_meter.tick()
                 if preview is not None:
                     with timer.stage("draw"):
+                        state = self.engine.state()
                         if self.ui.show_hud:
                             hud.draw_hands(frame, hands)
-                            hud.draw_status(frame, dry_run=s.dry_run, paused=self.ui.paused, fps=fps)
+                            hud.draw_engine(frame, state)
+                            hud.draw_status(frame, dry_run=s.dry_run, paused=state.paused, fps=fps)
+                            self.toasts.draw(frame, self.now_ms)
+                        elif state.countdown is not None:
+                            # Safety: the countdown is always shown, even with the HUD hidden.
+                            hud.draw_countdown(frame, state.countdown)
                     with timer.stage("preview"):
                         wait_ms = 1
                         if frame_period_ms:

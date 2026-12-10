@@ -228,7 +228,7 @@ def test_app_keys() -> None:
     app.handle_key("h")
     app.handle_key("d")
     app.handle_key(None)
-    assert app.ui.paused and not app.ui.show_hud and cfg.settings.dry_run is False
+    assert app.engine.paused and not app.ui.show_hud and cfg.settings.dry_run is False
     app.handle_key("q")
     assert app.ui.quit
 

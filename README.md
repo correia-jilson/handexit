@@ -6,8 +6,9 @@ sounds) and **fun effects** (emoji bursts, confetti, hearts). It sends the proce
 out through the OBS virtual camera, so people on Zoom, Google Meet or Microsoft Teams see
 the effects too.
 
-> **Status:** Phase 2 of 6. The live preview tracks your hands and labels gestures.
-> Gesture triggers, effects, the virtual camera and meeting actions arrive in Phases 3–5.
+> **Status:** Phase 3 of 6. Gestures are tracked, held and triggered, with
+> countdowns and pause. For now, a trigger shows a toast in the preview. Effects and
+> the virtual camera arrive in Phase 4, and meeting actions in Phase 5.
 
 ## Requirements
 
@@ -63,14 +64,18 @@ handexit --app zoom --dry-run            # with virtual camera
 In your meeting app, choose **"OBS Virtual Camera"** as the camera. (Virtual camera
 output arrives in Phase 4. Until then, use `--no-vcam`.)
 
-### What you'll see (Phase 2)
+### What you'll see
 
 `handexit --no-vcam` opens a preview window with:
 
 - a skeleton over each detected hand (orange for your right hand, blue for your left),
 - a label by the wrist, for example `R: victory 0.93`. Green means a built-in gesture,
   pink means a custom one (`call_me` 🤙, `heart_hands` ❤️) and white means `none`,
-- a status pill in the top-right corner (`* LIVE` or `|| PAUSED`, `DRY RUN` and the fps).
+- a status pill in the top-right corner (`* LIVE` or `|| PAUSED`, `DRY RUN` and the fps),
+- a **progress ring** at your wrist while you hold a bound gesture. When it fills, the
+  binding triggers and a toast at the bottom says what would happen,
+- a big **3-2-1 countdown** before destructive actions (🖐 emergency exit). The countdown
+  always shows, even when the rest of the HUD is hidden.
 
 With `--debug`, the terminal logs every gesture change, plus the fps and per-stage timing
 every 5 seconds.
@@ -90,6 +95,24 @@ The view is mirrored like a selfie camera (`camera.mirror: true`), so "Right" al
 distance and tilt. If `heart_hands` is hard to trigger, raise
 `engine.heart_hands_threshold` in `settings.yaml` (it's the fingertip gap allowed, as a
 fraction of hand size).
+
+### How triggering works
+
+- **Smoothing:** a gesture counts only if it shows up in at least 70% of the last 8
+  frames (`engine.smoothing_window` / `engine.smoothing_ratio`). Brief misdetections are
+  ignored.
+- **Hold:** keep the gesture up for its `hold_ms` (the ring fills). Letting go early
+  cancels.
+- **Once per hold:** a binding fires once, then waits until you lower the gesture. Holding
+  👍 doesn't spam bursts.
+- **Cooldown:** after firing, a binding can't fire again for `cooldown_ms`.
+- **Countdown:** bindings with `confirm_ms` (🖐 emergency exit) show a 3-2-1 countdown
+  after the hold. You can relax your hand during it. **To cancel, make a ✊ fist or take
+  your hands out of frame.** That fist doesn't also fire confetti. While a countdown
+  runs, every other gesture is ignored.
+- **Pause:** 🤙 (hold 1 s) or `p` in the preview pauses all gestures except 🤙 itself.
+  Pausing during a countdown cancels it. The global ⌃⌥P hotkey comes with the
+  menu-bar app in Phase 6.
 
 ## Default gestures
 
@@ -156,7 +179,7 @@ Build progress (see `CLAUDE.md`):
 
 - [x] Phase 1: scaffold, config and environment check
 - [x] Phase 2: tracking (camera, MediaPipe, custom gestures, preview)
-- [ ] Phase 3: gesture engine and HUD
+- [x] Phase 3: gesture engine and HUD
 - [ ] Phase 4: effects and virtual camera
 - [ ] Phase 5: actions
 - [ ] Phase 6: polish (menu bar, hotkey)
