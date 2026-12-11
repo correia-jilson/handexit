@@ -53,7 +53,8 @@ class Confetti(_ArrayParticles):
     _fields = ("pos", "vel", "angle", "spin", "tumble", "tumble_speed", "color", "dims", "age", "life")
 
     def __init__(self, center: tuple[float, float], frame_size: tuple[int, int], count: int = 140,
-                 life: float = 3.0, rng: np.random.Generator | None = None) -> None:
+                 life: float = 3.0, rng: np.random.Generator | None = None,
+                 colors: np.ndarray | None = None) -> None:
         super().__init__()
         rng = rng or np.random.default_rng()
         self.frame_size = frame_size
@@ -68,7 +69,8 @@ class Confetti(_ArrayParticles):
         self.spin = rng.uniform(-8, 8, n)
         self.tumble = rng.uniform(0, 2 * np.pi, n)
         self.tumble_speed = rng.uniform(6, 14, n)
-        self.color = CONFETTI_COLORS[rng.integers(0, len(CONFETTI_COLORS), n)]
+        palette = CONFETTI_COLORS if colors is None else np.asarray(colors, np.float32)
+        self.color = palette[rng.integers(0, len(palette), n)]
         self.dims = np.column_stack([rng.uniform(8, 14, n), rng.uniform(4, 7, n)]) * s
         self.age = -rng.uniform(0, 0.1, n)
         self.life = rng.uniform(0.75, 1.0, n) * life
@@ -110,23 +112,32 @@ class Fireworks(_ArrayParticles):
     TRAIL = 6
 
     def __init__(self, frame_size: tuple[int, int], bursts: int | None = None,
-                 sparks_per_burst: int = 70, rng: np.random.Generator | None = None) -> None:
+                 sparks_per_burst: int = 70, rng: np.random.Generator | None = None,
+                 colors: list[tuple[int, int, int]] | None = None,
+                 centers: list[tuple[float, float]] | None = None) -> None:
         super().__init__()
         rng = rng or np.random.default_rng()
         self.frame_size = frame_size
         w, h = frame_size
         self.s = s = w / 1280
-        nb = int(bursts if bursts is not None else rng.integers(2, 4))
+        palette = colors or FIREWORK_COLORS
+        if centers is not None:
+            nb = len(centers)
+        else:
+            nb = int(bursts if bursts is not None else rng.integers(2, 4))
         pos, vel, color, age, life = [], [], [], [], []
         for b in range(nb):
-            cx, cy = rng.uniform(0.2, 0.8) * w, rng.uniform(0.15, 0.5) * h
+            if centers is not None:
+                cx, cy = centers[b]
+            else:
+                cx, cy = rng.uniform(0.2, 0.8) * w, rng.uniform(0.15, 0.5) * h
             ang = rng.uniform(0, 2 * np.pi, sparks_per_burst)
             speed = rng.uniform(150, 420, sparks_per_burst) * s
             pos.append(np.tile([cx, cy], (sparks_per_burst, 1)))
             vel.append(np.column_stack([np.cos(ang) * speed, np.sin(ang) * speed]))
-            col = FIREWORK_COLORS[int(rng.integers(0, len(FIREWORK_COLORS)))]
+            col = palette[int(rng.integers(0, len(palette)))]
             color.append(np.tile(col, (sparks_per_burst, 1)).astype(np.float32))
-            age.append(np.full(sparks_per_burst, -0.3 * b))        # staggered bursts
+            age.append(np.full(sparks_per_burst, -0.3 * b if centers is None else 0.0))
             life.append(rng.uniform(1.0, 1.6, sparks_per_burst))
         self.pos = np.concatenate(pos).astype(np.float64) if pos else np.zeros((0, 2))
         self.vel = np.concatenate(vel) if vel else np.zeros((0, 2))
@@ -173,7 +184,8 @@ class Sparkles(_ArrayParticles):
     COLORS = np.array([(255, 255, 255), (170, 245, 255), (120, 230, 255)], dtype=np.float32)
 
     def __init__(self, center: tuple[float, float], frame_size: tuple[int, int], count: int = 36,
-                 life: float = 1.3, rng: np.random.Generator | None = None) -> None:
+                 life: float = 1.3, rng: np.random.Generator | None = None,
+                 colors: np.ndarray | None = None) -> None:
         super().__init__()
         rng = rng or np.random.default_rng()
         self.frame_size = frame_size
@@ -186,7 +198,8 @@ class Sparkles(_ArrayParticles):
         self.vel = np.column_stack([np.cos(ang) * speed, np.sin(ang) * speed - 80 * s])
         self.size = rng.uniform(6, 16, n) * s
         self.twinkle = rng.uniform(0, 2 * np.pi, n)
-        self.color = self.COLORS[rng.integers(0, len(self.COLORS), n)]
+        palette = self.COLORS if colors is None else np.asarray(colors, np.float32)
+        self.color = palette[rng.integers(0, len(palette), n)]
         self.age = -rng.uniform(0, 0.4, n)
         self.life = rng.uniform(0.6, 1.0, n) * life
         self.done = n == 0

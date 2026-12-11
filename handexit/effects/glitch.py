@@ -165,7 +165,7 @@ class Glitch:
             frame[:] = out
         self._overlay_opacity = a
 
-    def draw_overlay(self, frame: np.ndarray) -> None:
+    def draw_overlay(self, frame: np.ndarray, flipped: bool = False) -> None:
         """The banner, top-left. Call on the frame in its final (output) orientation."""
         if self.done or self._overlay_opacity <= 0:
             return

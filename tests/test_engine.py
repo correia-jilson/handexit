@@ -475,8 +475,8 @@ def test_small_jitter_does_not_restart_hold() -> None:
     rng = random.Random(3)
     events: list[Event] = []
     for i in range(20):
-        events += eng.update(_at("thumb_up", 0.5 + rng.uniform(-0.03, 0.03),
-                                 0.6 + rng.uniform(-0.03, 0.03)), i * FRAME_MS)
+        events += eng.update(_at("thumb_up", 0.5 + rng.uniform(-0.015, 0.015),
+                                 0.6 + rng.uniform(-0.015, 0.015)), i * FRAME_MS)
     assert not of(events, Cancelled)
     assert len(of(events, Triggered)) == 1
 

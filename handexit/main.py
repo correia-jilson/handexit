@@ -291,6 +291,9 @@ class App:
             self.effects.spawn(b.effect, b.params, ev.position, b.duration_ms)
         if b.action == "snapshot":
             self.ui.snapshot_pending = True  # taken by the frame loop, which owns the frame
+        elif b.action == "cycle_theme":
+            theme = self.effects.cycle_theme(int(b.params.get("step", 1)))
+            self.toasts.add(f"Theme: {theme.label}", self.now_ms, color=hud.GREEN)
         elif b.action is not None:
             self.actions.run(b)
 
@@ -299,7 +302,7 @@ class App:
         s = self.cfg.settings
         unmirror = s.camera.mirror and not s.output.vcam_mirror
         snap = cv2.flip(frame, 1) if unmirror else frame.copy()
-        self.effects.draw_overlays(snap)
+        self.effects.draw_overlays(snap, flipped=unmirror)
         self.actions.save_snapshot(snap)
         self.effects.spawn("flash")
         self.ui.snapshot_pending = False
@@ -457,7 +460,7 @@ class App:
                         # Real webcams send the true image; meeting apps mirror the self-view.
                         unmirror = c.mirror and not s.output.vcam_mirror
                         out = cv2.flip(frame, 1) if unmirror else frame
-                        self.effects.draw_overlays(out)
+                        self.effects.draw_overlays(out, flipped=unmirror)
                         overlays_on_frame = out is frame
                         vcam.send(out)  # converts to RGB into a new buffer
                         if not vcam.active:

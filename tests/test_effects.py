@@ -380,6 +380,9 @@ def manager(emoji: EmojiRenderer) -> EffectManager:
     ("face_zoom", {"zoom": 1.6}),
     ("thank_you", {}),
     ("flash", {}),
+    ("wave_hello", {}),
+    ("emoji_ring", {"emoji": "⭐", "count": 10}),
+    ("explosion", {}),
 ])
 def test_manager_spawns_and_finishes(manager: EffectManager, name: str, params: dict) -> None:
     assert manager.spawn(name, params, (0.5, 0.5), duration_ms=1000) is not None
@@ -908,3 +911,105 @@ def test_s_key_captures_after_a_delay(tmp_path: Path, monkeypatch: pytest.Monkey
     app.now_ms = 3700
     app.run_due_captures()
     assert len(list(tmp_path.glob("*.json"))) == 3 and app.ui.capture_at_ms == []
+
+
+# ------------------------------------------------------------------ motion effects + themes (stage 3)
+
+from handexit.effects.motion_fx import EmojiRing, WaveHello  # noqa: E402
+from handexit.effects.particles import Confetti, Fireworks  # noqa: E402
+from handexit.effects.stickers import PopSticker  # noqa: E402
+from handexit.effects.themes import THEME_NAMES, THEMES, next_theme, theme_named  # noqa: E402
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("center", [(0.5, 0.5), (0.0, 0.0), (1.0, 1.0)])
+def test_wave_hello_safe(sprite: np.ndarray, size: tuple[int, int], center) -> None:
+    h, w = size
+    wh = WaveHello(sprite, (center[0] * w, center[1] * h), (w, h))
+    f = _frame(size)
+    for _ in range(200):
+        wh.update(DT)
+        wh.draw(f)
+        wh.draw_overlay(f)
+        wh.draw_overlay(f, flipped=True)
+        assert f.shape == (h, w, 3) and f.dtype == np.uint8
+        if wh.done:
+            break
+    assert wh.done
+
+
+def test_wave_hello_text_follows_hand_when_flipped(sprite: np.ndarray) -> None:
+    wh = WaveHello(sprite, (500, 250), (640, 360))
+    wh.update(0.6)
+    plain = np.zeros((360, 640, 3), np.uint8)
+    wh.draw_overlay(plain)
+    flipped = np.zeros((360, 640, 3), np.uint8)
+    wh.draw_overlay(flipped, flipped=True)
+    cols = lambda f: np.nonzero(f.any(axis=(0, 2)))[0].mean()  # noqa: E731
+    assert cols(plain) > 400 and cols(flipped) < 240  # right side vs mirrored to the left
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_emoji_ring_orbits_and_finishes(sprite: np.ndarray, size: tuple[int, int]) -> None:
+    h, w = size
+    ring = EmojiRing(sprite, (w, h), count=8)
+    p0 = ring.positions()
+    assert len(p0) == 8 and all(-1 <= d <= 1 for _, _, d in p0)
+    ring.update(0.3)
+    assert ring.positions()[0][:2] != p0[0][:2]  # it spins
+    frames = run_effect(ring, _frame(size))
+    assert abs(frames * DT + 0.3 - 2.0) < 0.1  # 2 s in all (0.3 s already run)
+
+
+def test_explosion_is_sticker_plus_sparks(manager: EffectManager) -> None:
+    e = manager.spawn("explosion", {}, (0.3, 0.4))
+    assert isinstance(e, PopSticker) and manager.has(Fireworks)
+    sparks = next(x for x in manager.effects if isinstance(x, Fireworks))
+    assert np.allclose(sparks.pos.mean(axis=0), (0.3 * 640, 0.4 * 360), atol=1)
+
+
+def test_themes_cycle_both_ways() -> None:
+    assert THEME_NAMES == ("default", "party", "spooky", "winter")
+    t = THEMES[0]
+    seen = []
+    for _ in range(4):
+        t = next_theme(t, 1)
+        seen.append(t.name)
+    assert seen == ["party", "spooky", "winter", "default"]
+    assert next_theme(THEMES[0], -1).name == "winter"
+    assert theme_named("nope").name == "default"
+
+
+def test_theme_restyles_particles_not_burst_emoji(manager: EffectManager) -> None:
+    rendered: list[str] = []
+    real_get = manager.emoji.get
+    manager.emoji.get = lambda e: (rendered.append(e), real_get(e))[1]  # type: ignore[method-assign]
+    assert manager.cycle_theme(1).name == "party"
+    manager.spawn("particles", {"kind": "hearts"}, (0.5, 0.5))
+    manager.spawn("emoji_burst", {"emoji": "👍"}, (0.5, 0.5))
+    manager.spawn("emoji_ring", {"emoji": "⭐"})
+    assert rendered == ["🎈", "👍", "🥳"]
+    conf = manager.spawn("particles", {"kind": "confetti"}, (0.5, 0.5))
+    assert isinstance(conf, Confetti)
+    party = {tuple(c) for c in theme_named("party").confetti}
+    assert {tuple(c) for c in conf.color} <= party
+
+
+def test_app_swipe_changes_theme_with_toast() -> None:
+    app = App(load_config())
+    right = app.cfg.binding_for("swipe_right")
+    left = app.cfg.binding_for("swipe_left")
+    assert right is not None and left is not None
+    app.dispatch([Triggered(right, None, 0)])
+    assert app.effects.theme.name == "party"
+    app.dispatch([Triggered(left, None, 0), Triggered(left, None, 0)])
+    assert app.effects.theme.name == "winter"
+    assert [t.text for t in app.toasts.active(0)][-1] == "Theme: Winter"
+
+
+def test_app_fist_burst_spawns_explosion_without_cancelling() -> None:
+    app = App(load_config())
+    burst = app.cfg.binding_for("fist_burst")
+    assert burst is not None
+    app.dispatch([Triggered(burst, (0.5, 0.5), 0)])
+    assert app.effects.has(PopSticker) and app.effects.has(Fireworks)

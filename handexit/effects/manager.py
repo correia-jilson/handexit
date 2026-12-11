@@ -9,6 +9,9 @@ import numpy as np
 
 from handexit.effects.base import Effect, to_pixels
 from handexit.effects.cards import BrbScreen, Flash, ThankYou
+from handexit.effects.motion_fx import EmojiRing, WaveHello
+from handexit.effects.stickers import PopSticker
+from handexit.effects.themes import THEMES, Theme, next_theme
 from handexit.effects.emoji_burst import EmojiBurst, Flames, mini_hearts
 from handexit.effects.glitch import Glitch
 from handexit.effects.particles import Confetti, Fireworks, Hearts, Sparkles
@@ -30,6 +33,13 @@ class EffectManager:
         self.emoji = emoji or EmojiRenderer()
         self.rng = rng or np.random.default_rng()
         self.effects: list[Effect] = []
+        self.theme: Theme = THEMES[0]
+
+    def cycle_theme(self, step: int = 1) -> Theme:
+        """Switch to the next (or previous) theme; affects effects spawned from now on."""
+        self.theme = next_theme(self.theme, step)
+        log.info("Theme: %s", self.theme.label)
+        return self.theme
 
     # ------------------------------------------------------------------ spawning
 
@@ -45,17 +55,18 @@ class EffectManager:
             sprite = self.emoji.get(str(params.get("emoji", "👍")))
             effect = EmojiBurst(sprite, center, size, count=int(params.get("count", 12)), rng=self.rng)
             if params.get("sparkle"):
-                self.add(Sparkles(center, size, rng=self.rng))
+                self.add(Sparkles(center, size, rng=self.rng, colors=self.theme.sparkles))
         elif name == "particles":
             kind = params.get("kind")
+            t = self.theme
             if kind == "confetti":
-                effect = Confetti(center, size, rng=self.rng)
+                effect = Confetti(center, size, rng=self.rng, colors=t.confetti)
             elif kind == "hearts":
-                effect = Hearts(self.emoji.get("❤️"), center, size, rng=self.rng)
+                effect = Hearts(self.emoji.get(t.sprite("❤️")), center, size, rng=self.rng)
             elif kind == "fireworks":
-                effect = Fireworks(size, rng=self.rng)
+                effect = Fireworks(size, rng=self.rng, colors=t.fireworks)
             elif kind == "mini_hearts":
-                effect = mini_hearts(self.emoji.get("💗"), center, size, rng=self.rng)
+                effect = mini_hearts(self.emoji.get(t.sprite("💗")), center, size, rng=self.rng)
             else:
                 log.error("Unknown particle kind %r", kind)
                 return None
@@ -66,7 +77,7 @@ class EffectManager:
         elif name == "checkmark":
             effect = Checkmark(self.emoji.get("✅"), center, size)
         elif name == "flames":
-            effect = Flames(self.emoji.get("🔥"), size, rng=self.rng)
+            effect = Flames(self.emoji.get(self.theme.sprite("🔥")), size, rng=self.rng)
         elif name == "face_zoom":
             # One zoom at a time: a new one restarts it.
             self.effects = [e for e in self.effects if not isinstance(e, FaceZoom)]
@@ -83,6 +94,17 @@ class EffectManager:
             effect = ThankYou(size, text=str(params.get("text", "Thank you!")), rng=self.rng)
         elif name == "flash":
             effect = Flash()
+        elif name == "wave_hello":
+            effect = WaveHello(self.emoji.get("👋"), center, size, text=str(params.get("text", "Hi!")))
+        elif name == "emoji_ring":
+            sprite = self.emoji.get(self.theme.sprite(str(params.get("emoji", "⭐"))))
+            effect = EmojiRing(sprite, size, count=int(params.get("count", 10)))
+        elif name == "explosion":
+            # A big 💥 that pops at the hand, with a burst of sparks around it.
+            self.add(Fireworks(size, sparks_per_burst=60, rng=self.rng, colors=self.theme.fireworks,
+                               centers=[center]))
+            effect = PopSticker(self.emoji.get("💥"), center, size, life=0.8, size_frac=0.3,
+                                glow_color=(40, 140, 255), pop_s=0.15)
         else:
             log.error("Unknown effect %r", name)
             return None
@@ -117,12 +139,16 @@ class EffectManager:
         for e in sorted(self.effects, key=lambda e: e.z):  # stable: older first within a layer
             e.draw(frame)
 
-    def draw_overlays(self, frame: np.ndarray) -> None:
-        """Text overlays (e.g. the glitch banner), on the frame in output orientation."""
+    def draw_overlays(self, frame: np.ndarray, flipped: bool = False) -> None:
+        """Text overlays (e.g. the glitch banner), on the frame in output orientation.
+
+        ``flipped``: the frame is the mirror image of the one effects were drawn on (the
+        un-mirrored virtual-camera frame), so overlays placed at a hand flip their x.
+        """
         for e in sorted(self.effects, key=lambda e: e.z):
             overlay = getattr(e, "draw_overlay", None)
             if overlay is not None:
-                overlay(frame)
+                overlay(frame, flipped)
 
     def clear(self) -> None:
         self.effects.clear()

@@ -118,7 +118,7 @@ class BrbScreen(_NoParticles):
         else:
             cv2.addWeighted(self.card, self.level, frame, 1 - self.level, 0, dst=frame)
 
-    def draw_overlay(self, frame: np.ndarray) -> None:
+    def draw_overlay(self, frame: np.ndarray, flipped: bool = False) -> None:
         if self.level <= 0:
             return
         h, w = frame.shape[:2]
@@ -187,7 +187,7 @@ class ThankYou:
         for s in self.sparkles:
             s.draw(frame)
 
-    def draw_overlay(self, frame: np.ndarray) -> None:
+    def draw_overlay(self, frame: np.ndarray, flipped: bool = False) -> None:
         if self.age >= self.life:
             return
         sprite = resize_sprite(self.sprite, max(2, int(self.width * self.scale())))

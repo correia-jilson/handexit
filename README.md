@@ -6,7 +6,7 @@ sounds) and **fun effects** (emoji bursts, confetti, hearts). It sends the proce
 out through the OBS virtual camera, so people on Google Meet, FaceTime, WhatsApp, Zoom
 or Microsoft Teams see the effects too.
 
-> **Status:** Phase 5 of 6, plus a one-hand gesture pack (👌 🤘 🫰 👉 🤌 🤞) and a two-hand pack (✖️ 👐 T 🙏 🖼). Gestures trigger video effects (through the OBS virtual
+> **Status:** Phase 5 of 6, plus a one-hand gesture pack (👌 🤘 🫰 👉 🤌 🤞) a two-hand pack (✖️ 👐 T 🙏 🖼) and motion gestures (👋 swipes, fist burst, air circle). Gestures trigger video effects (through the OBS virtual
 > camera) and meeting actions (mute, chat message, leave, excuse sounds). Actions run in
 > **dry-run** until you turn it off. Phase 6 (optional) adds a menu-bar app.
 
@@ -130,6 +130,9 @@ fraction of hand size).
 | `emoji_burst` + `sparkle: true` | The burst plus twinkling stars |
 | `brb_screen` | A blurred, darkened freeze of the moment you turned it on, with "Be right back" on top. Stays until the gesture is repeated, fading in and out. The live video underneath is hidden |
 | `thank_you` | "Thank you!" pops in near the top with sparkles (~2 s) |
+| `wave_hello` | A waving 👋 at your hand with "Hi!" above it (~1.8 s) |
+| `emoji_ring` | `count` emoji (default 10 ⭐) orbit around you, the far side smaller and dimmer (~2 s) |
+| `explosion` | A big 💥 pops at your hand with a burst of sparks |
 | `glitch` | Your video freezes, then pixelates, tears, splits colours and drops to black now and then, under a "⚠️ Your internet connection is unstable" banner. Lasts `duration_ms` (default 8 s), then fades back to live |
 
 HandExit draws emoji with Apple's emoji font and caches them in `assets/emoji_cache/`.
@@ -144,8 +147,8 @@ If the font is missing, it uses plain coloured circles instead. At most
 - **Hold:** keep the gesture up for its `hold_ms` (the ring fills). Letting go early
   cancels.
 - **Still hand:** while holding, keep your hand roughly still. If your wrist moves more
-  than 8% of the frame width (`engine.hold_move_limit`), the hold starts over, so waving
-  never triggers anything.
+  than 8% of the frame width (`engine.hold_move_limit`), or swings back and forth by
+  more than 4%, the hold starts over, so waving never triggers a held gesture.
 - **Once per hold:** a binding fires once, then waits until you lower the gesture. Holding
   👍 doesn't spam bursts.
 - **Cooldown:** after firing, a binding can't fire again for `cooldown_ms`.
@@ -188,6 +191,31 @@ If the font is missing, it uses plain coloured circles instead. At most
 wins over MediaPipe's label, and two-hand gestures win over the one-hand gestures of the
 same hands (each hand of a 🖼 alone looks like a 👉, and each hand of a 👐 like a 🖐).
 
+### Motion gestures (no hold)
+
+These are movements, not poses. They fire as soon as the movement is recognised, then
+wait for their cooldown.
+
+| Movement | Cooldown | Does |
+|---|---|---|
+| 👋 wave: open hand, 3+ changes of direction within 1.5 s (small swings, not big sweeps) | 3 s | "Hi!" and a waving 👋 at your hand |
+| ⬅️ ➡️ swipe: open hand moves more than 30% of the frame width within 0.4 s | 1 s | Previous / next **effect theme** (default → party → spooky → winter). The theme name shows briefly in the preview. Bringing your hand back after a swipe doesn't count as a swipe the other way |
+| 💥 fist burst: a ✊ that opens into 🖐 within 0.6 s | 3 s | An explosion at your hand. It doesn't also pause or throw confetti (unless you held the fist for its full 0.8 s first) |
+| ⭕ air circle: point ☝️ (up or sideways) and draw one circle in the air within 2 s | 3 s | A ring of ⭐ spinning around you |
+
+The open palm you wave with, the fist of a fist burst and the finger you draw a circle
+with are ignored as held gestures until you lower them, and a hold restarts whenever
+your fingertip swings back and forth, so a wave never also pauses
+HandExit and a circle never rings the doorbell.
+
+Motion gestures read the hand's shape from its landmarks when MediaPipe's label drops
+out (a moving hand is often blurred), and a wave is measured at the fingertips, so a
+wave that pivots at the wrist counts.
+
+**Themes** restyle decoration only: confetti, fireworks and sparkle colours, and the
+hearts, mini hearts, flames and ring emoji (party 🎈🎉🥳, spooky 🎃👻🦇, winter ❄️⛄).
+The emoji you chose for a burst (👍, 💥, 🍀, …) keep their meaning and don't change.
+
 **Raise both hands together** for two-hand gestures. If one hand is up on its own for
 long enough, its one-hand gesture can fire first: for example a single 🖐 held for 1 s
 pauses HandExit before the second palm arrives.
@@ -204,6 +232,7 @@ You can edit all of these in `config/gestures.yaml`. After changing sounds, run
 | `toggle_mic` | ✖️ | Brings the app to the front and presses its `toggle_mic` shortcut (mute ↔ unmute) |
 | `raise_hand` | 👐 | Brings the app to the front and presses its `raise_hand` shortcut (Meet ⌃⌘H, Zoom ⌥Y, Teams ⌘⇧K; none in FaceTime or WhatsApp) |
 | `snapshot` | 🖼 | Saves what the virtual camera sends (effects included, HUD excluded, the right way round) as a PNG in `snapshot_dir` (default `~/Pictures/HandExit/`). It never touches the meeting app, so it also saves in dry-run |
+| `cycle_theme` | ⬅️ ➡️ swipes | Switches the effect theme (`params.step`: 1 next, −1 previous). Nothing is sent to the meeting app |
 | `play_sound` | ☝️ (doorbell), 👉 (pew) | Plays `assets/sounds/<sound>` through your speakers, so your mic picks it up like a real doorbell. Add your own `.wav`, `.mp3` or `.aiff` files there |
 
 Actions run in the background, so the video never stalls. **To stop an action that's

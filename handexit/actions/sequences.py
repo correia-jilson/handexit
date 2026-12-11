@@ -99,8 +99,8 @@ class ActionRunner:
             self._active.add(ctx)
         return self.executor.submit(self._execute, handler, binding, ctx)
 
-    # Handled elsewhere: pause by the engine, snapshot by the main loop (it owns the frame).
-    NOT_RUN_HERE = frozenset({"toggle_pause", "snapshot"})
+    # Handled elsewhere: pause by the engine; snapshot and themes by the main loop.
+    NOT_RUN_HERE = frozenset({"toggle_pause", "snapshot", "cycle_theme"})
 
     def save_snapshot(self, frame: np.ndarray, now: float | None = None) -> Future[ActionResult]:
         """Write ``frame`` (BGR) to ``settings.snapshot_dir`` in the background."""

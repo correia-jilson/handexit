@@ -41,6 +41,7 @@ def test_shipped_config_loads() -> None:
         "love_you", "call_me",
         "ok_sign", "rock_on", "finger_heart", "finger_gun", "pinch", "crossed_fingers",
         "x_cross", "both_palms", "time_out", "pray", "finger_frame",
+        "wave", "swipe_left", "swipe_right", "fist_burst", "air_circle",
     }
     assert set(cfg.settings.app_profiles) == {"zoom", "meet", "teams", "facetime", "whatsapp"}
 
@@ -167,7 +168,7 @@ def _bad_binding(gestures_data: dict, index: int, **changes) -> dict:
 @pytest.mark.parametrize(
     ("index", "changes", "key"),
     [
-        (0, {"gesture": "wave"}, r"bindings\[0\]\.gesture"),
+        (0, {"gesture": "moonwalk"}, r"bindings\[0\]\.gesture"),
         (0, {"hold_ms": "long"}, r"bindings\[0\]\.hold_ms"),
         (0, {"hold_ms": -5}, r"bindings\[0\]\.hold_ms"),
         (0, {"effect": "sparkles"}, r"bindings\[0\]\.effect"),
@@ -348,3 +349,48 @@ def test_snapshot_dir_setting() -> None:
     assert load_config().settings.snapshot_dir == "~/Pictures/HandExit"
     with pytest.raises(ConfigError, match="snapshot_dir"):
         parse_settings({"snapshot_dir": "  "})
+
+
+# ----------------------------------------------------------------- motion gestures
+
+
+def test_shipped_motion_bindings() -> None:
+    cfg = load_config()
+    expect = {"wave": (3000, "wave_hello", None), "swipe_left": (1000, None, "cycle_theme"),
+              "swipe_right": (1000, None, "cycle_theme"), "fist_burst": (3000, "explosion", None),
+              "air_circle": (3000, "emoji_ring", None)}
+    for g, (cooldown, effect, action) in expect.items():
+        b = cfg.binding_for(g)
+        assert b is not None, g
+        assert (b.cooldown_ms, b.effect, b.action, b.hold_ms, b.confirm_ms) == (cooldown, effect, action, 0, 0)
+    assert cfg.binding_for("swipe_left").params["step"] == -1  # type: ignore[union-attr]
+    assert cfg.binding_for("swipe_right").params["step"] == 1  # type: ignore[union-attr]
+
+
+def test_motion_gesture_lists_agree() -> None:
+    from handexit.config import MOTION_GESTURES
+    from handexit.tracking import motion
+
+    assert MOTION_GESTURES == motion.MOTION_GESTURES == set(motion.SUPPRESSES)
+
+
+@pytest.mark.parametrize("item,needle", [
+    ({"gesture": "wave", "hold_ms": 500, "cooldown_ms": 1, "effect": "wave_hello"},
+     "bindings[0]: 'wave' is a motion gesture"),
+    ({"gesture": "wave", "cooldown_ms": 1, "confirm_ms": 3000, "action": "emergency_exit"},
+     "bindings[0]"),
+    ({"gesture": "thumb_up", "cooldown_ms": 1, "effect": "emoji_burst", "params": {"emoji": "x"}},
+     "bindings[0].hold_ms: required key is missing"),
+    ({"gesture": "swipe_left", "cooldown_ms": 1, "action": "cycle_theme", "params": {"step": 2}},
+     "bindings[0].params.step"),
+    ({"gesture": "air_circle", "cooldown_ms": 1, "effect": "spin"}, "bindings[0].effect"),
+])
+def test_motion_binding_errors(item: dict, needle: str) -> None:
+    with pytest.raises(ConfigError, match=re.escape(needle)):
+        parse_bindings({"bindings": [item]})
+
+
+def test_motion_gesture_cannot_be_destructive() -> None:
+    with pytest.raises(ConfigError, match="destructive action 'emergency_exit'"):
+        parse_bindings({"bindings": [{"gesture": "fist_burst", "cooldown_ms": 1,
+                                      "action": "emergency_exit"}]})

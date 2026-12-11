@@ -5,15 +5,21 @@
 #                thumb_up, victory, love_you. Custom one-hand: call_me, ok_sign, rock_on,
 #                finger_heart, finger_gun, pinch, crossed_fingers. Two-hand: heart_hands,
 #                x_cross, both_palms, time_out, pray, finger_frame (two-hand gestures win
-#                over the one-hand gestures of the same hands).
-#   hold_ms      how long the gesture must be held before it triggers.
+#                over the one-hand gestures of the same hands). Motion: wave, swipe_left,
+#                swipe_right, fist_burst, air_circle (no hold_ms: they fire as soon as the
+#                movement is recognised, then wait cooldown_ms).
+#   hold_ms      how long the gesture must be held before it triggers (poses only).
 #   cooldown_ms  minimum time before the same binding can trigger again.
 #   confirm_ms   optional 3-2-1 countdown after the hold (required for destructive actions).
 #   effect       optional: emoji_burst | particles | glitch | checkmark | flames | face_zoom |
-#                brb_screen (toggles on/off) | thank_you
+#                brb_screen (toggles on/off) | thank_you | wave_hello | emoji_ring |
+#                explosion
 #   action       optional: fake_bad_connection | emergency_exit | play_sound | toggle_pause |
 #                toggle_mic | raise_hand (shortcuts from settings.yaml app_profiles) |
-#                snapshot (saves a PNG to settings.snapshot_dir)
+#                snapshot (saves a PNG to settings.snapshot_dir) |
+#                cycle_theme (params.step: 1 next, -1 previous; themes: default, party,
+#                spooky, winter: they restyle confetti/fireworks colours and decorative
+#                emoji, not the emoji you pick for bursts)
 #   duration_ms  optional: how long a timed effect (glitch, face_zoom) lasts.
 #   params       optional: extra settings for the effect/action, e.g.
 #                  emoji_burst: emoji, count (1–50), sparkle (true/false)
@@ -147,3 +153,28 @@ bindings:
     hold_ms: 800
     cooldown_ms: 5000
     action: snapshot          # white flash + PNG to ~/Pictures/HandExit
+
+  # ------------------------------------------------------------ motion gestures (no hold)
+
+  - gesture: wave             # 👋 open hand, 3+ direction changes within 1.5 s
+    cooldown_ms: 3000
+    effect: wave_hello        # "Hi!" + a waving 👋
+
+  - gesture: swipe_left       # open hand moves > 30% of the width to the left in 0.4 s
+    cooldown_ms: 1000
+    action: cycle_theme
+    params: { step: -1 }      # previous theme
+
+  - gesture: swipe_right      # … to the right
+    cooldown_ms: 1000
+    action: cycle_theme
+    params: { step: 1 }       # next theme: default → party → spooky → winter
+
+  - gesture: fist_burst       # ✊ opening into 🖐 within 0.6 s (doesn't pause or confetti)
+    cooldown_ms: 3000
+    effect: explosion         # 💥 at your hand
+
+  - gesture: air_circle       # ☝️ draw one circle in the air with your index fingertip
+    cooldown_ms: 3000
+    effect: emoji_ring        # emoji spinning around you
+    params: { emoji: "⭐", count: 10 }

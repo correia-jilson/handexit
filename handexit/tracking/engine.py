@@ -21,7 +21,13 @@ Per binding:
   others are idle. :meth:`GestureEngine.toggle_pause` does the same from a key/hotkey.
   The pause gesture is whichever binding has that action; nothing is hard-coded.
 - **Still hands:** a hold restarts if the wrist moves more than ``move_limit`` (a
-  fraction of the frame width) from where the hold began, so waving can't trigger it.
+  fraction of the frame width) from where the hold began, or swings back and forth
+  (``swing_reset`` reversals of at least ``swing_amplitude``), so waving can't trigger it.
+- **Motion gestures** (wave, swipes, fist burst, air circle; see ``motion.py``) have no
+  hold: they fire as soon as the movement is recognised, subject to their cooldown, pause
+  and countdowns. The static gestures a movement passes through (an open palm while
+  waving, the fist of a fist burst, …) are then blocked until they're released, so a wave
+  doesn't also pause and a fist burst doesn't also throw confetti.
 """
 
 from __future__ import annotations
@@ -35,7 +41,8 @@ from typing import Iterable, Union
 import numpy as np
 
 from handexit.config import Binding
-from handexit.tracking.types import ANCHOR_LANDMARKS, WRIST, HandFrame
+from handexit.tracking.motion import MOTION_GESTURES, MotionHit, MotionTracker, SwingCounter
+from handexit.tracking.types import ANCHOR_LANDMARKS, INDEX_TIP, WRIST, HandFrame
 
 Point = tuple[float, float]  # normalized (x, y)
 
@@ -194,6 +201,13 @@ class _Track:
     progress: float = 0.0
     last_trigger_ms: int | None = None
     anchor: Point | None = None  # wrist position when the hold started
+    swing: SwingCounter | None = None
+    # Index fingertip swings (x, y): a finger drawing in the air isn't holding still.
+    tip_swing: tuple[SwingCounter, SwingCounter] | None = None
+    # Blocked by a motion gesture: ignored until the gesture is released (or never shows).
+    blocked: bool = False
+    block_seen: bool = False
+    block_ms: int = 0
 
     def cooling(self, now_ms: int) -> bool:
         return (self.last_trigger_ms is not None
@@ -221,9 +235,20 @@ def hand_landmarks(hands: list[HandFrame]) -> dict[str, np.ndarray]:
 
 
 class GestureEngine:
+    BLOCK_TIMEOUT_MS = 600  # a blocked gesture that never shows up is unblocked after this
+
     def __init__(self, bindings: list[Binding], window: int = 8, ratio: float = 0.7,
-                 move_limit: float = 0.08, aspect: float = 16 / 9) -> None:
-        self.tracks: dict[str, _Track] = {b.gesture: _Track(b) for b in bindings}
+                 move_limit: float = 0.08, aspect: float = 16 / 9,
+                 swing_amplitude: float = 0.04, swing_reset: int = 1,
+                 motion: MotionTracker | None = None) -> None:
+        self.tracks: dict[str, _Track] = {
+            b.gesture: _Track(b) for b in bindings if b.gesture not in MOTION_GESTURES}
+        self.motion_bindings: dict[str, Binding] = {
+            b.gesture: b for b in bindings if b.gesture in MOTION_GESTURES}
+        self.motion = motion or MotionTracker(aspect=aspect)
+        self._motion_last: dict[str, int] = {}
+        self.swing_amplitude = swing_amplitude
+        self.swing_reset = swing_reset  # ≤ 0 disables
         self.smoother = PresenceSmoother(window, ratio)
         self.paused = False
         self.move_limit = move_limit  # fraction of frame width; ≤ 0 disables
@@ -233,29 +258,65 @@ class GestureEngine:
         self._positions: dict[str, Point] = {}
         self._current: dict[str, Point] = {}
         self._landmarks: dict[str, np.ndarray] = {}
+        self._tips: dict[str, Point] = {}
 
     # ------------------------------------------------------------------ public API
 
     def update(self, hands: list[HandFrame], now_ms: int) -> list[Event]:
         current = hand_positions(hands)
         self._current = current
+        self._tips = {g: (float(l[INDEX_TIP, 0]), float(l[INDEX_TIP, 1]))
+                      for g, l in hand_landmarks(hands).items()}
         self._positions.update(current)
         self._landmarks.update(hand_landmarks(hands))
         self.smoother.push(current.keys(), bool(hands))
 
         events: list[Event] = []
+        # Motion history keeps updating every frame; hits only count when not suspended.
+        hits = self.motion.update(hands, now_ms) if self.motion_bindings else []
         if self._countdown is not None:
             # Everything else is suspended while confirming; when the countdown ends
             # (triggered or cancelled), normal tracking resumes on the next frame.
             self._update_countdown(now_ms, events)
             return events
 
+        for hit in hits:
+            self._motion_hit(hit, now_ms, events)
         for track in self.tracks.values():
             self._update_track(track, now_ms, events)
             if self._countdown is not None:
                 self._preempt_others(self._countdown, events)
                 break
         return events
+
+    def _motion_hit(self, hit: MotionHit, now_ms: int, events: list[Event]) -> None:
+        b = self.motion_bindings.get(hit.gesture)
+        if b is None:
+            return
+        if self.paused and b.action != PAUSE_ACTION:
+            return
+        last = self._motion_last.get(b.gesture)
+        if last is not None and now_ms - last < b.cooldown_ms:
+            return
+        self._motion_last[b.gesture] = now_ms
+        for g in hit.suppress:
+            self._block(g, now_ms, events)
+        events.append(Triggered(b, hit.position, now_ms))
+        if b.action == PAUSE_ACTION:
+            self._set_paused(not self.paused, "gesture", events)
+
+    def _block(self, gesture: str, now_ms: int, events: list[Event]) -> None:
+        track = self.tracks.get(gesture)
+        if track is None:
+            return
+        if track.phase is Phase.HOLDING:
+            events.append(Cancelled(gesture, CancelReason.MOVED))
+        if track.phase is not Phase.CONFIRMING:
+            track.phase = Phase.IDLE
+        track.progress = 0.0
+        track.blocked = True
+        track.block_seen = self.smoother.present(gesture)
+        track.block_ms = now_ms
 
     def toggle_pause(self, source: str = "key") -> list[Event]:
         """Flip the global pause (from a key or hotkey). Cancels holds and countdowns."""
@@ -287,6 +348,14 @@ class GestureEngine:
         b = track.binding
         present = self.smoother.present(b.gesture)
 
+        if track.blocked:
+            if present:
+                track.block_seen = True
+            elif track.block_seen or now_ms - track.block_ms > self.BLOCK_TIMEOUT_MS:
+                track.blocked = False
+            if track.blocked:
+                return
+
         if self.paused and b.action != PAUSE_ACTION:
             if track.phase is Phase.HOLDING:
                 events.append(Cancelled(b.gesture, CancelReason.PAUSED))
@@ -307,6 +376,7 @@ class GestureEngine:
             track.start_ms = now_ms
             track.progress = 0.0
             track.anchor = self._current.get(b.gesture)
+            self._reset_swings(track)
             events.append(GestureStarted(b.gesture, now_ms))
 
         # HOLDING
@@ -319,6 +389,7 @@ class GestureEngine:
             events.append(Cancelled(b.gesture, CancelReason.MOVED))
             track.start_ms = now_ms
             track.anchor = self._current.get(b.gesture)
+            self._reset_swings(track)
             events.append(GestureStarted(b.gesture, now_ms))
         elapsed = now_ms - track.start_ms
         track.progress = 1.0 if b.hold_ms <= 0 else min(1.0, elapsed / b.hold_ms)
@@ -340,17 +411,29 @@ class GestureEngine:
 
     def _moved_too_far(self, track: _Track) -> bool:
         """Has the wrist moved more than ``move_limit`` frame widths since the hold began?"""
-        if self.move_limit <= 0:
-            return False
         pos = self._current.get(track.binding.gesture)
         if pos is None:
             return False  # not seen this frame (smoothing keeps it present): no evidence
+        if self.swing_reset > 0 and track.swing is not None:
+            if track.swing.push(pos[0]) >= self.swing_reset:
+                return True  # swinging back and forth: a wave, not a hold
+            tip = self._tips.get(track.binding.gesture)
+            if tip is not None and track.tip_swing is not None:
+                sx, sy = track.tip_swing
+                if max(sx.push(tip[0]), sy.push(tip[1] / self.aspect)) >= self.swing_reset:
+                    return True  # the fingertip is drawing (an air circle), not holding
+        if self.move_limit <= 0:
+            return False
         if track.anchor is None:
             track.anchor = pos
             return False
         dx = pos[0] - track.anchor[0]
         dy = (pos[1] - track.anchor[1]) / self.aspect  # height units → width units
         return math.hypot(dx, dy) > self.move_limit
+
+    def _reset_swings(self, track: _Track) -> None:
+        track.swing = SwingCounter(self.swing_amplitude)
+        track.tip_swing = (SwingCounter(self.swing_amplitude), SwingCounter(self.swing_amplitude))
 
     def effect_position(self, binding: Binding) -> Point | None:
         """Where to spawn ``binding``'s effect: its ``params.anchor`` landmark(s), else the wrist."""

@@ -31,15 +31,18 @@ CUSTOM_GESTURES: frozenset[str] = frozenset({
     # two hands
     "x_cross", "both_palms", "time_out", "pray", "finger_frame",
 })
-KNOWN_GESTURES: frozenset[str] = BUILTIN_GESTURES | CUSTOM_GESTURES
+# Movements, not poses: no hold, they fire as soon as the movement is recognised.
+MOTION_GESTURES: frozenset[str] = frozenset(
+    {"wave", "swipe_left", "swipe_right", "fist_burst", "air_circle"})
+KNOWN_GESTURES: frozenset[str] = BUILTIN_GESTURES | CUSTOM_GESTURES | MOTION_GESTURES
 
 KNOWN_EFFECTS: frozenset[str] = frozenset(
     {"emoji_burst", "particles", "glitch", "checkmark", "flames", "face_zoom", "brb_screen",
-     "thank_you"}
+     "thank_you", "wave_hello", "emoji_ring", "explosion"}
 )
 KNOWN_ACTIONS: frozenset[str] = frozenset(
     {"fake_bad_connection", "emergency_exit", "play_sound", "toggle_pause", "toggle_mic",
-     "raise_hand", "snapshot"}
+     "raise_hand", "snapshot", "cycle_theme"}
 )
 # Actions that leave a meeting or send a message: they must have a confirm countdown.
 DESTRUCTIVE_ACTIONS: frozenset[str] = frozenset({"emergency_exit"})
@@ -132,8 +135,8 @@ class Settings:
 @dataclass
 class Binding:
     gesture: str
-    hold_ms: int
     cooldown_ms: int
+    hold_ms: int = 0  # required for poses; motion gestures have none
     confirm_ms: int = 0
     effect: str | None = None
     action: str | None = None
@@ -275,9 +278,17 @@ def _validate_settings(s: Settings) -> None:
             setattr(prof, k, v)
 
 
-def _validate_binding(b: Binding, key: str) -> None:
+def _validate_binding(b: Binding, key: str, raw: dict[str, Any]) -> None:
     _check(b.gesture in KNOWN_GESTURES,
            f"{key}.gesture: unknown gesture {b.gesture!r} (valid: {', '.join(sorted(KNOWN_GESTURES))})")
+    if b.gesture in MOTION_GESTURES:
+        _check(b.hold_ms == 0 and b.confirm_ms == 0,
+               f"{key}: {b.gesture!r} is a motion gesture: it has no hold_ms/confirm_ms, only cooldown_ms")
+        _check(not b.destructive,
+               f"{key}.action: destructive action {b.action!r} needs a held gesture with a countdown, "
+               f"not the motion gesture {b.gesture!r}")
+    else:
+        _check("hold_ms" in raw, f"{key}.hold_ms: required key is missing")
     _check(b.hold_ms >= 0, f"{key}.hold_ms: must be ≥ 0")
     _check(b.cooldown_ms >= 0, f"{key}.cooldown_ms: must be ≥ 0")
     _check(b.confirm_ms >= 0, f"{key}.confirm_ms: must be ≥ 0")
@@ -319,6 +330,10 @@ def _validate_binding(b: Binding, key: str) -> None:
         z = b.params["zoom"]
         _check(isinstance(z, (int, float)) and not isinstance(z, bool) and 1.0 <= z <= 4.0,
                f"{key}.params.zoom: must be a number between 1 and 4")
+    if b.action == "cycle_theme":
+        step = b.params.get("step", 1)
+        _check(step in (1, -1) and not isinstance(step, bool),
+               f"{key}.params.step: cycle_theme step must be 1 or -1, got {step!r}")
     if b.action == "play_sound":
         _check(isinstance(b.params.get("sound"), str) and b.params["sound"] != "",
                f"{key}.params.sound: play_sound needs a sound name")
@@ -361,7 +376,7 @@ def parse_bindings(data: Any, source: str = "gestures.yaml") -> list[Binding]:
         for i, item in enumerate(raw):
             key = f"bindings[{i}]"
             b = _build(Binding, item, key)
-            _validate_binding(b, key)
+            _validate_binding(b, key, item)
             if b.gesture in seen:
                 raise ConfigError(f"{key}.gesture: {b.gesture!r} is bound more than once")
             seen.add(b.gesture)
