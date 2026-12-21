@@ -332,24 +332,9 @@ Shortcuts differ by app version and region. Check the `app_profiles` section in
 | **Automation** | Find the Meet tab, bring apps to the front, check which app is in front | macOS asks the first time ("… wants to control Google Chrome / System Events"). Click Allow. Change it later in System Settings → Privacy & Security → Automation |
 | **Input Monitoring** | Global pause hotkey ⌃⌥P (optional) | System Settings → Privacy & Security → Input Monitoring |
 
-## Warnings
-
-- **Turn off macOS gesture Reactions** during calls (Control Center → Video Effects →
-  Reactions). Otherwise macOS fires its own effects alongside HandExit's.
-- Destructive actions (leaving, sending messages) always need a hold **plus** a
-  countdown. A ✊ fist or taking your hands out of frame cancels them.
 
 ## Development
 
 ```bash
 pytest -q
 ```
-
-Build progress (see `CLAUDE.md`):
-
-- [x] Phase 1: scaffold, config and environment check
-- [x] Phase 2: tracking (camera, MediaPipe, custom gestures, preview)
-- [x] Phase 3: gesture engine and HUD
-- [x] Phase 4: effects and virtual camera
-- [x] Phase 5: actions
-- [ ] Phase 6: polish (menu bar, hotkey)
