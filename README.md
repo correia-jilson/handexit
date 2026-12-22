@@ -6,6 +6,9 @@ sounds) and **fun effects** (emoji bursts, confetti, hearts). It sends the proce
 out through the OBS virtual camera, so people on Google Meet, FaceTime, WhatsApp, Zoom
 or Microsoft Teams see the effects too.
 
+<img width="867" height="584" alt="image" src="https://github.com/user-attachments/assets/5d84d14b-1cd9-4ccc-8ee8-a7430c444486" />
+
+
 > **Status:** Phase 5 of 6, plus a one-hand gesture pack (👌 🤘 🫰 👉 🤌 🤞) a two-hand pack (✖️ 👐 T 🙏 🖼) and motion gestures (👋 swipes, fist burst, air circle). Gestures trigger video effects (through the OBS virtual
 > camera) and meeting actions (mute, chat message, leave, excuse sounds). Actions run in
 > **dry-run** until you turn it off. Phase 6 (optional) adds a menu-bar app.
